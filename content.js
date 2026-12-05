@@ -19,21 +19,28 @@
   let current = null;     // tämän sivun tulkinta
   let status = null;      // taustaskriptin vastaus: onko kurssi Kurssikaverissa, mitkä tiedostot tallennettu
   const busy = new Map(); // tallennus kesken: avain → tilateksti
+  // Videolatausten eteneminen (background.js: videoProgress). Kysytään sekunnin välein vain tallennuksen aikana.
+  let videoLoads = [];
+  let loadTimer = null;
+  function watchLoads() {
+    if (loadTimer) return;
+    loadTimer = setInterval(async () => {
+      if (!connected() || (!busy.size && !courseBusy && !status?.course?.saving)) {
+        clearInterval(loadTimer); loadTimer = null; videoLoads = []; return;
+      }
+      const response = await send({ action: "videoProgress", moodleId: current.moodleId });
+      videoLoads = response.ok ? response.result : [];
+      if (videoLoads.length) render();
+    }, 1000);
+  }
+  // Etenemisteksti, jos jokin annetuista tiedostoavaimista latautuu (keys = null: mikä tahansa)
+  function loadText(keys = null) {
+    const load = videoLoads.find(p => !keys || keys.includes(p.fileKey));
+    return load ? texts.videoProgressText(load) : "";
+  }
   let texts = null;       // palkin tilaviestit (shared/barState.js), ladataan käynnistyksessä
 
   // ---------- Apufunktiot ----------
-
-  const text = el => (el ? el.textContent.replace(/\s+/g, " ").trim() : "");
-
-  // Moodle (ainakin välilehtien title ja data-activityname) voi koodata &-merkin attribuuttiin kahdesti:
-  // selain purkaa siitä vain toisen kerran, ja nimeen jää "&amp;". Puretaan jäljelle jäänyt koodaus.
-  // DOMParserin dokumentti on eristetty: se ei aja skriptejä eikä lataa mitään, ja siitä luetaan vain teksti.
-  function decodeEntities(value) {
-    const str = String(value || "");
-    if (!/&(#\d+|#x[0-9a-f]+|[a-z]+\d*);/i.test(str)) return str;
-    return (new DOMParser().parseFromString(str, "text/html").documentElement.textContent || "").trim();
-  }
-  const attr = (el, name) => decodeEntities(el.getAttribute(name) || "");
 
   // Laajennuksen päivitys voi jättää vanhan sisältöskriptin auki olevalle kurssisivulle.
   function connected() {
@@ -71,206 +78,13 @@
 
   // Sama avain kuin shared/contents.js:n fileKey
   const fileKey = (cmid, subpath = "", name = "") => (name ? `${cmid}:${subpath}${name}` : String(cmid));
+  // Tiedostoaktiviteetin tai Moodleen ladatun upotetun videon avain (sama kuin shared/contents.js: itemFileKey)
+  const itemKey = item => (item.kind === "file" ? fileKey(item.cmid) : item.kind === "video" && item.fileKey ? item.fileKey : null);
 
-  function courseIdOf(doc) {
-    const match = doc.body && doc.body.className.match(/\bcourse-(\d+)\b/);
-    return match && match[1] !== "1" ? Number(match[1]) : null;
-  }
-
-  function courseTitleOf(doc) {
-    const heading = doc.querySelector(".page-header-headings h1, #page-header h1");
-    if (heading) return text(heading);
-    // <title>Topic: Aihe | Esimerkkikurssi XY220201-3008 | Moodle5</title>
-    const parts = doc.title.split("|").map(s => s.trim());
-    return (parts.length >= 3 ? parts[parts.length - 2] : parts[0]).replace(/^Course:\s*/, "");
-  }
-
-  // Välilehdet (onetopic-muoto): [{ name, url, active, closed, dimmed }]
-  // closed: opiskelijalta suljettu välilehti (Moodle: li.disabled, esim. "Piilotettu opiskelijoilta"). Sitä ei voi
-  // avata eikä kerätä, joten se jätetään kokonaan pois. Kun opettaja avaa välilehden, disabled poistuu.
-  // dimmed: himmennetty välilehti (esim. aukeaa myöhemmin tai opettajalle piilotettu). Se yritetään lukea, mutta
-  // Moodle ei välttämättä näytä sen sisältöä, joten se ei saa pitää kurssia "tarkistamattomana" (dimTabs).
-  function tabsOf(doc) {
-    return [...doc.querySelectorAll(".format_onetopic-tabs a.nav-link")].map(a => ({
-      name: (attr(a, "title") || text(a)).trim(),
-      url: new URL(a.getAttribute("href") || "", location.href).href.split("#")[0],
-      active: a.classList.contains("active"),
-      closed: a.classList.contains("disabled") || Boolean(a.closest("li.disabled")),
-      dimmed: a.classList.contains("dimmed") || Boolean(a.closest("li.dimmed"))
-    })).filter(tab => tab.name);
-  }
-
-  function iconOf(li) {
-    const img = li.querySelector("img.activityicon, .activityiconcontainer img");
-    const match = img && (img.getAttribute("src") || "").match(/\/f\/([a-z0-9_-]+)/i);
-    return match ? match[1].toLowerCase() : "";
-  }
-
-  function durationOf(name) {
-    const match = String(name).match(/(\d{1,2}:\d{2}(?::\d{2})?)/);
-    return match ? match[1] : "";
-  }
-
-  function kindOf(modtype, icon, name) { // sama sääntö kuin shared/contents.js
-    if (modtype === "url") return "link";
-    if (modtype === "resource") return icon === "video" || icon === "mpeg" ? "video" : "file";
-    if (modtype === "lti") return /\d{1,2}:\d{2}/.test(name) ? "video" : "tool";
-    if (modtype === "folder") return "folder";
-    if (modtype === "assign") return "assignment";
-    if (modtype === "page" || modtype === "book") return "page";
-    return "activity";
-  }
-
-  // ---------- Videot ----------
-
-  // Palvelu videon osoitteesta. YouTube-osoitteet yhtenäistetään muotoon youtube.com/watch?v=…
-  function describeVideo(url) {
-    const youtube = url.match(/(?:youtube(?:-nocookie)?\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([\w-]{6,})/);
-    if (youtube) return { service: "YouTube", url: `https://www.youtube.com/watch?v=${youtube[1]}` };
-    if (/vimeo\.com/.test(url)) return { service: "Vimeo", url };
-    if (url.startsWith(base) && /pluginfile\.php/.test(url)) return { service: "Moodle-video", url };
-    return { service: "Video", url };
-  }
-
-  // Tekstilohkoihin ja kuvauksiin upotetut videot (YouTube-upotus, Moodlen videosoitin)
-  function embeddedVideos(container) {
-    const found = new Map();
-    container.querySelectorAll("iframe[src], a.mediafallbacklink[href], video[src], video source[src], [data-setup-lazy], [data-setup]").forEach(el => {
-      let url = el.getAttribute("src") || el.getAttribute("href") || "";
-      const setup = el.getAttribute("data-setup-lazy") || el.getAttribute("data-setup");
-      if (setup) {
-        try {
-          const parsed = JSON.parse(setup);
-          const source = Array.isArray(parsed.sources) ? parsed.sources[0] : parsed.sources;
-          if (source && source.src) url = source.src;
-        } catch (e) { /* ei JSON-muotoa */ }
-      }
-      if (!url) return;
-      try { url = new URL(url, location.href).href; } catch (e) { return; }
-      if (el.tagName === "IFRAME" && !/youtu|vimeo|video|player|stream|panopto|kaltura/i.test(url)) return; // muut upotukset ohitetaan
-      const video = describeVideo(url);
-      if (!found.has(video.url)) found.set(video.url, { ...video, title: attr(el, "title") });
-    });
-    return [...found.values()];
-  }
-
-  // ---------- Kansiot ----------
-
-  // Kansiopuun tiedostot: pluginfile.php/…/mod_folder/content/0/alikansio/tiedosto.png
-  function folderFiles(container) {
-    const files = new Map();
-    container.querySelectorAll("a[href*='/mod_folder/content/']").forEach(a => {
-      const href = new URL(a.getAttribute("href"), location.href);
-      const match = href.pathname.match(/\/mod_folder\/content\/\d+\/(.+)$/);
-      if (!match) return;
-      const parts = match[1].split("/").map(p => decodeURIComponent(p));
-      const name = parts.pop();
-      const subpath = parts.length ? parts.join("/") + "/" : "";
-      href.search = "";
-      href.searchParams.set("forcedownload", "1"); // ladataan aina, ei avata selaimeen
-      files.set(href.href, { name, subpath, url: href.href });
-    });
-    return [...files.values()];
-  }
-
-  // ---------- 1. Sivun tulkinta ----------
-
-  const SECTION_SELECTOR = "li.section[data-for='section'], li.section.course-section, li.section.main";
-
-  // Osion oma otsikko, ei sen sisällä olevan aliosion otsikko
-  function ownTitle(sectionEl) {
-    return [...sectionEl.querySelectorAll(".sectionname, [data-for='section_title'] h3")]
-      .find(title => title.closest(SECTION_SELECTOR) === sectionEl) || null;
-  }
-
-  function parsePage(doc) {
-    const allTabs = tabsOf(doc);                  // järjestysnumerot lasketaan kaikista, myös suljetuista
-    const tabs = allTabs.filter(t => !t.closed);  // luettavat välilehdet
-    const activeTab = tabs.find(t => t.active);
-    // Aliosiot (Moodle 4.5: osio aktiviteettina toisen osion sisällä) kuuluvat ylemmän osion välilehteen.
-    // Niistä ei tehdä omia osioita: muuten samanniminen aliosio kahdella välilehdellä ("Luentovideot")
-    // kirjoittaisi toisen välilehden sisällön yli. Aliosion nimi on sen kohteiden väliotsikko.
-    const allSectionEls = [...new Set(doc.querySelectorAll(SECTION_SELECTOR))];
-    const sectionEls = allSectionEls.filter(el => !el.parentElement || !el.parentElement.closest(SECTION_SELECTOR));
-    const sections = [];
-
-    sectionEls.forEach((el, index) => {
-      const number = Number(el.getAttribute("data-number") ?? index);
-      let name = text(ownTitle(el));
-      const onlyTab = sectionEls.length === 1 && activeTab;
-      if (!name && onlyTab) name = activeTab.name;
-      if (!name) name = number === 0 ? "Yleistä" : `Osio ${number}`;
-      const order = onlyTab ? allTabs.indexOf(activeTab) : number;
-
-      const items = [];
-      let label = null; // viimeisin väliotsikko
-      let subsection = el; // osio, jonka sisällä edellinen kohde oli
-      el.querySelectorAll("li.activity").forEach(li => {
-        const modtype = (li.className.match(/modtype_(\w+)/) || [])[1] || "";
-        if (modtype === "subsection") return; // aliosion kohteet luetaan sen sisältä
-        const inSection = li.closest(SECTION_SELECTOR) || el;
-        if (inSection !== subsection) {
-          subsection = inSection;
-          label = inSection === el ? null : (text(ownTitle(inSection)) || null);
-        }
-        const cmid = Number(li.getAttribute("data-id") || (li.id.match(/module-(\d+)/) || [])[1]);
-        const card = li.querySelector("[data-activityname]");
-        const name = ((card ? attr(card, "data-activityname") : text(li.querySelector(".instancename"))) || "").trim();
-        if (!cmid) return;
-
-        if (modtype === "label") {
-          const content = li.querySelector(".activity-altcontent") || li;
-          const heading = text(content.querySelector("h1, h2, h3, h4, h5, strong, p")) || text(content) || name;
-          label = heading.slice(0, 80);
-          embeddedVideos(content).forEach((video, i) => items.push({
-            cmid, key: `${cmid}#v${i}`, modtype: "video", kind: "video", embedded: true,
-            name: video.title || (i ? `${label} (video ${i + 1})` : label), service: video.service,
-            duration: "", target: video.url, moodleUrl: video.url, label, description: ""
-          }));
-          return;
-        }
-
-        const isFolder = modtype === "folder";
-        if (!isFolder && !li.querySelector("a[href*='/mod/']")) return;
-        const icon = iconOf(li);
-        const kind = kindOf(modtype, icon, name);
-        const description = li.querySelector(".activity-description");
-        const item = {
-          cmid, key: String(cmid), modtype, icon, kind, name, label,
-          description: text(description).slice(0, 400),
-          moodleUrl: `${base}/mod/${modtype}/view.php?id=${cmid}`
-        };
-        if (kind === "video") {
-          item.duration = durationOf(name);
-          item.service = modtype === "lti" ? "Moodlen videopalvelu" : "Moodle-video";
-        }
-        if (isFolder) {
-          // Kansiopuu näkyy suoraan sivulla, tai kansio aukeaa omalle sivulleen (haetaan tallennettaessa)
-          item.files = li.querySelector(".foldertree, .filemanager") ? folderFiles(li) : null;
-        }
-        items.push(item);
-        if (description) {
-          embeddedVideos(description).forEach((video, i) => items.push({
-            cmid, key: `${cmid}#v${i}`, modtype: "video", kind: "video", embedded: true,
-            name: video.title || `${name} (video)`, service: video.service, duration: "",
-            target: video.url, moodleUrl: video.url, label, description: ""
-          }));
-        }
-      });
-      sections.push({ name, order, items });
-    });
-
-    return {
-      moodleId: courseIdOf(doc),
-      title: courseTitleOf(doc),
-      tabs: tabs.map(t => t.name),
-      dimTabs: tabs.filter(t => t.dimmed).map(t => t.name),
-      tabUrls: tabs,
-      activeSection: activeTab ? activeTab.name : (sections.length === 1 ? sections[0].name : null),
-      activeOrder: activeTab ? allTabs.indexOf(activeTab) : (sections.length === 1 ? sections[0].order : null),
-      sections
-    };
-  }
+  // Kurssisivun tulkinta: shared/coursePage.js (ladataan käynnistyksessä, sama koodi kuin Kurssikaverin sivuilla)
+  let coursePage = null;
+  const parsePage = doc => coursePage.parseCoursePage(doc, { url: location.href, moodle: base });
+  const folderFiles = container => coursePage.folderFilesOf(container, { url: location.href, moodle: base });
 
   // ---------- 2. Osoitteiden selvitys ----------
 
@@ -403,10 +217,10 @@
 
   // ---------- 4. Kurssikaveri-palkki ja Tallenna-painikkeet ----------
 
-  // Tallennettavat kohteet: tiedostoaktiviteetit ja kansiot välilehden järjestyksessä
+  // Tallennettavat kohteet: tiedostoaktiviteetit, kansiot ja Moodleen ladatut videot välilehden järjestyksessä
   function savables() {
     return current.sections.flatMap(s => s.items
-      .filter(i => i.kind === "file" || i.kind === "folder")
+      .filter(i => i.kind === "folder" || itemKey(i))
       .map(i => ({ item: i, section: s.name, sectionOrder: s.order })));
   }
 
@@ -475,7 +289,9 @@
       const html = [
         m.isNew ? `<span class="studyhub-new">Uusi</span>` : "",
         !m.isNew && m.files ? `<span class="studyhub-new">${m.files} uutta tiedostoa</span>` : "",
-        m.deadline ? deadlineMark(m.deadline) : ""
+        m.deadline ? deadlineMark(m.deadline) : "",
+        escapeHtml(m.deadline?.change || ""),
+        escapeHtml(status.overview?.tasks.find(t=>String(t.cmid)===cmid && t.status && !m.deadline?.submitted)?.label || "")
       ].join("");
       if (!html) { if (span) span.remove(); continue; }
       if (!span) {
@@ -488,6 +304,33 @@
   }
 
   // Sama tumma kieleke ja avoin kansiopinta kuin Asetuksissa ja kurssisivulla.
+  function courseOverview(overview, bar) {
+    if (!overview) return "";
+    const {rooms,tasks,next,alerts} = overview;
+    const link = (url,name,external=false) => /^https?:\/\//i.test(url) ? `<a href="${escapeHtml(url)}"${external ? ' target="_blank" rel="noopener"' : ""}>${escapeHtml(name)}</a>` : escapeHtml(name);
+    // "1 palauttamatta · 1 luonnos · 3 tila ei tiedossa": kertoo myös, kuinka kattava lista on
+    const counts = ["new","draft","reopened",undefined,"submitted"].map(status => [status, tasks.filter(t=>t.status===status).length]).filter(([,n])=>n)
+      .map(([status,n]) => `${n} ${{new:"palauttamatta",draft:n===1 ? "luonnos" : "luonnosta",reopened:"avattu uudelleen",submitted:"palautettu"}[status] || "tila ei tiedossa"}`).join(" · ");
+    const details = (id,title,body) => `<details data-overview="${id}" ${bar.querySelector(`details[data-overview="${id}"][open]`) ? "open" : ""}><summary>${escapeHtml(title)}</summary>${body}</details>`;
+    // Palkissa vain keskeneräiset: palauttamatta, luonnos, avattu uudelleen ja tila ei tiedossa. Palautetut vain määränä.
+    const open = tasks.filter(t=>t.status !== "submitted");
+    const list = open.map(t=>`<li>${link(t.url,t.name)} · ${escapeHtml(t.label)}${t.due ? ` · ${t.due < Date.now() ? "määräaika oli" : "määräaika"} ${dayText(t.due)} klo ${clock(t.due)}` : ""}${t.checked ? ` <small>(tila tarkistettu ${dayText(t.checked)})</small>` : ""}</li>`).join("");
+    const nextTask = next && tasks.find(t=>t.cmid===next.cmid);
+    const notices = new Map();
+    for (const d of alerts) notices.set(d.url, {name:d.name,text:"Aikaistui · "+dayText(d.time)+" klo "+clock(d.time)});
+    for (const t of tasks) {
+      if (t.cmid === next?.cmid || !["draft","reopened"].includes(t.status)) continue;
+      const change = notices.get(t.url)?.text;
+      notices.set(t.url,{name:t.name,text:[t.label,change].filter(Boolean).join(" · ")});
+    }
+    const noticesHtml = [...notices].map(([url,n])=>`<p>${link(url,n.name)} · ${escapeHtml(n.text)}</p>`).join("");
+    return `<div class="studyhub-overview">
+
+      ${rooms.length ? details("rooms",`Etäluentolinkit (${rooms.length})`,rooms.map(r=>`<p>${link(r.url,r.service,true)}</p>${r.mentions.map(m=>`<p>${escapeHtml(m.text)} · ${link(m.source,m.section)}</p>`).join("")}`).join("")) : ""}
+      ${tasks.length ? details("tasks",open.length ? `Kesken (${open.length})` : "Tehtävät: kaikki palautettu",`${counts ? `<p>${escapeHtml(counts)}</p>` : ""}${open.length ? `<ul>${list}</ul>` : ""}<button class="studyhub-open" data-sh="open-unfinished">Näytä keskeneräiset Kurssikaverissa</button>`) : ""}
+      </div><div class="studyhub-next">${next ? `<p>Seuraava määräaika · ${link(next.url,next.name)} · ${dayText(next.time)} klo ${clock(next.time)}${nextTask?.status ? " · "+escapeHtml(nextTask.label) : ""}${next.changeLabel ? " · "+escapeHtml(next.changeLabel) : ""}</p>` : ""}
+${notices.size > 1 ? details("attention",`Huomiota vaativat tehtävät (${notices.size})`,noticesHtml) : noticesHtml}</div>`;
+  }
   function barShell(content) {
     return `
       <span class="studyhub-back" aria-hidden="true"></span>
@@ -517,15 +360,21 @@
       return;
     }
 
-    let total = 0, saved = 0, unknownFolders = 0;
-    for (const { item } of savables()) { // tämä välilehti
-      if (item.kind === "file") { total++; if (status.saved[fileKey(item.cmid)]) saved++; }
-      else if (item.files) { const p = folderProgress(item); total += p.total; saved += p.saved; }
-      else unknownFolders++;
+    let total = 0, saved = 0, unknownFolders = 0, unsavedVideos = 0;
+    for (const { item } of savables()) { // tämä välilehti (videoiden tunnistus: shared/coursePage.js)
+      if (item.kind !== "folder") {
+        total++;
+        if (status.saved[itemKey(item)]) saved++;
+        else if (coursePage.isVideoItem(item)) unsavedVideos++;
+      } else if (item.files) {
+        const p = folderProgress(item); total += p.total; saved += p.saved;
+        unsavedVideos += item.files.filter(f => !status.saved[fileKey(item.cmid, f.subpath, f.name)] && coursePage.isVideoName(f.name)).length;
+      } else unknownFolders++;
     }
     const unsaved = total - saved + unknownFolders;
     const tabs = current.tabUrls.length > 1;
     const freshCount = Object.keys(status.fresh || {}).length;
+    const elsewhere = status.overview?.newSections.filter(s=>!current.sections.some(here=>here.name===s.section) && /^https?:\/\//i.test(s.url)) || [];
     const pendingCount = Object.keys(status.pending || {}).length;
     const course = status.course || { unsaved: 0, unknownFolders: 0, total: 0, saved: 0 };
     const courseUnsaved = course.unsaved + course.unknownFolders;
@@ -539,7 +388,7 @@
     if (pendingCount) {
       progress = `<span class="studyhub-wait">${ICON_LOCK}Tallennus odottaa opintokansion käyttölupaa (${pendingCount} ${pendingCount === 1 ? "tiedosto" : "tiedostoa"})</span>`;
     } else if (busyCourse) {
-      progress = `<span class="studyhub-prog">Tallennetaan kurssin tiedostoja…</span>`;
+      progress = `<span class="studyhub-prog">Tallennetaan kurssin tiedostoja…${loadText() ? ` ${escapeHtml(loadText())}` : ""}</span>`;
     } else {
       const state = texts.progressState({
         total: course.total || total, saved: course.total ? course.saved : saved,
@@ -554,9 +403,9 @@
     const canRefresh = current.tabUrls.length > 1 && !reading;
     const check = note || canRefresh ? `<div class="studyhub-upd${checkError && !reading ? " studyhub-upd-error" : ""}">
       ${note ? `<span role="status">${escapeHtml(note)}</span>` : ""}${canRefresh
-        ? `<button type="button" class="studyhub-btn studyhub-small" data-sh="refresh-course">${ICON_REFRESH}Tarkista sisältö</button>` : ""}</div>` : "";
+        ? `<button type="button" class="studyhub-btn studyhub-small" data-sh="refresh-course">${ICON_REFRESH}Päivitä kurssi</button>` : ""}</div>` : "";
     const actions = `${pendingCount ? `<button type="button" class="studyhub-btn studyhub-primary" data-sh="open-library">Avaa Kurssikaveri ja anna lupa</button>` : ""}
-      ${unsaved > 0 && !pendingCount ? `<button type="button" class="studyhub-btn studyhub-primary" data-sh="save-all">${ICON_DOWNLOAD}${texts.savePageLabel({ unsaved, unknownFolders, tabs })}</button>` : ""}
+      ${unsaved > 0 && !pendingCount ? `<button type="button" class="studyhub-btn studyhub-primary" data-sh="save-all">${ICON_DOWNLOAD}${texts.savePageLabel({ unsaved, unknownFolders, unsavedVideos, tabs })}</button>` : ""}
       ${showCourse && !pendingCount ? `<button type="button" class="studyhub-btn${unsaved > 0 ? "" : " studyhub-primary"}" data-sh="save-course" ${busyCourse ? "disabled" : ""}>${ICON_DOWNLOAD}${busyCourse ? "Tallennetaan…" : texts.saveCourseText(course)}</button>` : ""}`;
     const hasActions = Boolean(pendingCount || unsaved > 0 || showCourse);
 
@@ -564,8 +413,11 @@
     bar.innerHTML = barShell(`
       <div class="studyhub-heading-row"><div class="studyhub-course"><span class="studyhub-title"><span class="studyhub-dot"></span>${escapeHtml(status.courseName)}</span>
         <button type="button" class="studyhub-open" data-sh="open-course">Avaa Kurssikaverissa ↗</button></div></div>
+      ${courseOverview(status.overview, bar)}
       <div class="studyhub-state-row"><div class="studyhub-state-group">${progress}
-        ${freshCount ? `<span class="studyhub-tag studyhub-tag-new">${ICON_NEW}${freshCount} uutta kurssilla</span>` : ""}
+        ${course.unsaved && status.overview?.ending ? `<span>Kurssi päättyy ${dayText(status.overview.ending)}</span>` : ""}
+        ${elsewhere.map(s=>`<a class="studyhub-tag studyhub-tag-new" href="${escapeHtml(s.url)}">${escapeHtml(s.section)} · ${s.count} uutta</a>`).join("")}
+        ${freshCount && !elsewhere.length ? `<span class="studyhub-tag studyhub-tag-new">${ICON_NEW}${freshCount} uutta kurssilla</span>` : ""}
         ${course.updated ? `<span class="studyhub-tag studyhub-tag-updated">${ICON_REFRESH}${course.updated} ${course.updated === 1 ? "tiedosto" : "tiedostoa"} päivitetty Moodlessa</span>` : ""}
       </div>${hasActions ? "" : check}</div>
       ${hasActions ? `<div class="studyhub-action-row"><div class="studyhub-save-actions">${actions}</div>${check}</div>` : ""}
@@ -573,13 +425,80 @@
       ${failureList()}`);
   }
 
+  // Tekstilohkon videot yhtenä ryhmänä: lohkossa voi olla useita videoita, mutta painike on yksi
+  function videoGroups() {
+    const groups = new Map();
+    for (const entry of savables()) {
+      if (entry.item.kind !== "video") continue;
+      if (!groups.has(entry.item.cmid)) groups.set(entry.item.cmid, []);
+      groups.get(entry.item.cmid).push(entry);
+    }
+    return groups;
+  }
+
+  function renderVideoButtons() {
+    for (const [cmid, videos] of videoGroups()) {
+      const li = document.getElementById(`module-${cmid}`);
+      if (!li) continue;
+      const host = li.querySelector(".activity-item") || li;
+      // Oma painike, koska tiedostoaktiviteetin kuvauksessakin voi olla video (sama cmid kuin tiedostolla)
+      let control = host.querySelector(":scope > .studyhub-video-control");
+      if (!control) {
+        control = document.createElement("span");
+        control.className = "studyhub-control studyhub-video-control";
+        host.appendChild(control);
+        control.addEventListener("click", event => {
+          event.preventDefault();
+          event.stopPropagation();
+          if (connected() && event.target.closest("[data-sh='save']")) saveVideos(cmid);
+        });
+      }
+      const key = `v${cmid}`;
+      const keys = videos.map(v => itemKey(v.item));
+      if (busy.has(key)) { control.innerHTML = `<span class="studyhub-wait">${escapeHtml(loadText(keys) || busy.get(key))}</span>`; continue; }
+      const missing = keys.filter(k => !status.saved[k]).length;
+      const many = videos.length > 1;
+      if (keys.some(k => status.pending && status.pending[k])) control.innerHTML = `<span class="studyhub-wait">${ICON_LOCK}Odottaa kansiolupaa</span>`;
+      else if (!missing) control.innerHTML = `<span class="studyhub-saved">${ICON_CHECK}${many ? `Videot tallennettu (${videos.length})` : "Video tallennettu"}</span>`;
+      else control.innerHTML = `<button type="button" class="studyhub-btn studyhub-small" data-sh="save">${ICON_DOWNLOAD}${many ? `Tallenna videot (${missing})` : "Tallenna video"}</button>`;
+    }
+  }
+
+  // Tekstilohkon tallentamattomat videot. Iso video kirjoitetaan kansioon sitä mukaa kuin se latautuu (background.js).
+  async function saveVideos(cmid) {
+    const key = `v${cmid}`;
+    const todo = (videoGroups().get(cmid) || []).filter(v => !status.saved[itemKey(v.item)]);
+    if (busy.has(key) || todo.length === 0) return;
+    let done = 0;
+    watchLoads();
+    try {
+      for (const { item, section, sectionOrder } of todo) {
+        busy.set(key, todo.length > 1 ? `Tallennetaan video ${++done}/${todo.length}…` : "Tallennetaan videota…");
+        renderButtons();
+        const response = await send({
+          action: "saveFile", moodleId: current.moodleId, cmid: item.cmid, fileKey: item.fileKey,
+          name: item.fileName, keepName: true, section, sectionOrder, url: `${item.target}?forcedownload=1`
+        });
+        if (!response.ok) throw new Error(`${item.fileName}: ${response.error}`);
+      }
+      setMessage("");
+    } catch (error) {
+      setMessage(error.message);
+    } finally {
+      busy.delete(key);
+      await refreshStatus();
+    }
+  }
+
   function renderButtons() {
     if (!connected() || !status?.mapped) return;
+    renderVideoButtons();
     for (const { item, section, sectionOrder } of savables()) {
+      if (item.kind === "video") continue; // renderVideoButtons
       const li = document.getElementById(`module-${item.cmid}`);
       if (!li) continue;
       const host = li.querySelector(".activity-item") || li;
-      let control = host.querySelector(":scope > .studyhub-control");
+      let control = host.querySelector(":scope > .studyhub-control:not(.studyhub-video-control)");
       if (!control) {
         control = document.createElement("span");
         control.className = "studyhub-control";
@@ -597,7 +516,12 @@
         });
       }
       const key = String(item.cmid);
-      if (busy.has(key)) { control.innerHTML = `<span class="studyhub-wait">${escapeHtml(busy.get(key))}</span>`; continue; }
+      if (busy.has(key)) {
+        // MP4-tiedostoaktiviteetti tai kansion video latautuu: kansion tiedostojen avaimet alkavat cmid:llä
+        const load = videoLoads.find(p => p.fileKey === key || p.fileKey.startsWith(`${key}:`));
+        control.innerHTML = `<span class="studyhub-wait">${escapeHtml(load ? texts.videoProgressText(load) : busy.get(key))}</span>`;
+        continue;
+      }
 
       if (item.kind === "file" && status.pending && status.pending[fileKey(item.cmid)]) {
         control.innerHTML = `<span class="studyhub-wait">${ICON_LOCK}Odottaa kansiolupaa</span>`;
@@ -643,6 +567,7 @@
     const key = String(item.cmid);
     if (busy.has(key)) return;
     busy.set(key, "Tallennetaan…");
+    watchLoads();
     renderButtons();
     try {
       const url = await resolveFileUrl(item.cmid);
@@ -686,6 +611,7 @@
     const key = String(item.cmid);
     if (busy.has(key)) return;
     busy.set(key, "Haetaan kansion sisältöä…");
+    watchLoads();
     renderButtons();
     try {
       const files = await loadFolderFiles(item);
@@ -729,6 +655,7 @@
       for (const { item, section, sectionOrder } of savables()) {
         if (!connected() || !status) break;
         if (item.kind === "file" && !status.saved[fileKey(item.cmid)]) await saveResource(item, section, sectionOrder);
+        if (item.kind === "video" && !status.saved[itemKey(item)]) await saveVideos(item.cmid);
         if (item.kind === "folder") {
           const p = folderProgress(item);
           if (!p.known || p.saved < p.total) await saveFolder(item, section, sectionOrder);
@@ -737,15 +664,16 @@
     }
     if (action === "refresh-course") await readCourse(true);
     if (action === "open-library") await send({ action: "openLibrary" });
+    if (action === "open-unfinished") await send({action:"openLibrary", courseId:status.courseId, unfinished:true});
     if (action === "open-course") await send({ action: "openLibrary", courseId: status.courseId });
     if (action === "save-course") {
       courseBusy = true;
+      watchLoads();
       renderBar();
       const response = await send({ action: "saveCourseFiles", moodleId: current.moodleId });
       courseBusy = false;
       if (!response.ok) setMessage(response.error);
-      else if (response.result.failed.length) setMessage(`Tallennettiin ${response.result.done}/${response.result.total} tiedostoa.`, response.result.failed);
-      else setMessage(texts.savedMessage(response.result.done, response.result.total));
+      else setMessage(texts.courseSaveSummary(response.result).text, response.result.failed);
       await refreshStatus();
     }
   }
@@ -779,9 +707,17 @@
 
     // Määräajat päivitetään taustalla, jos edellisestä hausta on yli puoli tuntia. Palautustehtävän sivulla heti
     // (enintään minuutin välein), jotta palautettu tehtävä poistuu Kurssikaverin listoilta palautuksen jälkeen.
+    if (location.pathname.endsWith("/mod/assign/view.php")) {
+      const cell = document.querySelector(".submissionstatustable .submissionstatusdraft, .submissionstatustable .submissionstatussubmitted, .submissionstatustable .submissionstatusreopened, .submissionstatustable .submissionstatusnew");
+      const state = [...(cell?.classList || [])].find(c => /^submissionstatus(draft|submitted|reopened|new)$/.test(c));
+      // Aloittamaton palautus: taulukko on, mutta tilasolulla ei luokkaa (shared/courseOverview.js: submissionStatusOf)
+      const status = state ? state.slice("submissionstatus".length) : document.querySelector(".submissionstatustable") ? "new" : "";
+      if (status) await send({action:"observeSubmission",status});
+    }
     send(/\/mod\/assign\//.test(location.pathname) ? { action: "refreshMoodle", maxAge: 60 * 1000 } : { action: "refreshMoodle" });
 
-    const moodleId = courseIdOf(document);
+    try { coursePage = await import(chrome.runtime.getURL("shared/coursePage.js")); } catch (e) { return; } // lisäosa päivittyi kesken
+    const moodleId = coursePage.courseIdOfPage(document);
     if (!moodleId) return; // ei kurssisivu
     import(chrome.runtime.getURL("shared/skins.js")).then(module => {
       palette = module;
@@ -792,6 +728,8 @@
     try { texts = await import(chrome.runtime.getURL("shared/barState.js")); } catch (e) { return; } // lisäosa päivittyi kesken
 
     if (current.sections.length > 0) await refreshStatus(); // painikkeet vain kurssisivuilla
+    // Tehtävien tuntemattomat tilat tarkistetaan kerran sivun latauksessa; tulos päivittää palkin (storage.onChanged)
+    if (status?.overview?.tasks?.some(t => t.status !== "submitted")) send({ action: "checkCourseTasks", moodleId: current.moodleId }).catch(() => {});
     if (!connected()) return;
 
     // Kun tallennus valmistuu, kurssi lisätään tai määräajat päivittyvät, päivitetään palkki ja merkit
@@ -800,7 +738,7 @@
       if ((changes.downloads || changes.moodleMap || changes.courses || changes.deadlines || changes.courseContent) && current.sections.length > 0) refreshStatus();
     });
     refreshSeparateFolders().catch(() => {});
-    readCourse(false).catch(() => {});
+    readCourse(Boolean(status?.contentStale)).catch(() => {}); // vanhalla versiolla luettu sisältö heti uudelleen
   }
 
   // ---------- Koko kurssin lukeminen ----------

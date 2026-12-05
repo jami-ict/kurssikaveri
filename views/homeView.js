@@ -13,17 +13,18 @@
 
 import { moodleBase } from "../shared/store.js";
 import {
-  escapeHtml, courseImportNotice, ask, attentionCount, grantFolderPermission, grantNote,
-  saveCourseFiles, saveCourseLabel, savingCourses
+  escapeHtml, courseImportNotice, attentionCount, grantFolderPermission, grantNote
 } from "../shared/ui.js";
 import { courseSummary, formatDay } from "../shared/status.js";
 import { KINDS } from "../shared/contents.js";
 import { icon } from "../shared/icons.js";
 import { colorVars, postIt } from "../shared/colors.js";
-import { upcomingEvents, dateKey, eventLabel } from "../shared/agenda.js";
+import { upcomingEvents, dateKey, eventLabel, eventTimeText } from "../shared/agenda.js";
 import { renderSync, handleSync } from "../shared/syncbar.js";
+import { endingCards, handleEnding } from "../shared/endingCards.js";
 import * as folder from "../shared/fsstore.js";
 import * as attentionView from "./attentionView.js";
+import { courseTasks, changeText, submissionLabels } from "../shared/courseOverview.js";
 
 const DAY = 86400 * 1000;
 const LIST_VISIBLE = 3;   // Muut-listassa näkyvissä aluksi
@@ -43,13 +44,13 @@ let ticker = null;         // minuuttipäivitys, kun määräaika on alle vuorok
 
 function startOfDay(ms) { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime(); }
 function dayDiff(ms, now) { return Math.round((startOfDay(ms) - startOfDay(now)) / DAY); }
-function clock(ms) { const d = new Date(ms); return `${d.getHours()}.${String(d.getMinutes()).padStart(2, "0")}`; }
 function shortDate(ms) { return `${WEEKDAY_SHORT[new Date(ms).getDay()]} ${formatDay(ms)}`; }
 
 // Iso teksti ja sen alle tuleva päiväys
-function heroTiming(ms, now, allDay = false) {
+// time = "klo 14.00" tai "päivän loppuun" (shared/agenda.js: eventTimeText)
+function heroTiming(ms, now, time) {
   const days = dayDiff(ms, now);
-  const at = allDay ? "" : ` klo ${clock(ms)}`;
+  const at = ` ${time}`;
   if (days >= 14) {
     const weeks = Math.floor(days / 7);
     return { big: `${weeks} viikkoa`, when: `${WEEKDAY_ON[new Date(ms).getDay()]} ${formatDay(ms)}${at}` };
@@ -60,7 +61,7 @@ function heroTiming(ms, now, allDay = false) {
   const hours = Math.floor(minutes / 60);
   return {
     big: hours >= 1 ? `${hours} ${hours === 1 ? "tunti" : "tuntia"}` : `${minutes} min`,
-    when: allDay ? "tänään" : `tänään klo ${clock(ms)}`,
+    when: `tänään ${time}`,
     today: true
   };
 }
@@ -89,7 +90,7 @@ function hero(data, now) {
         </div>
       </section>`;
   }
-  const t = heroTiming(next.time, now, next.allDay);
+  const t = heroTiming(next.time, now, eventTimeText(next));
   const marker = next.source === "own" && !next.course ? postIt("pit") : `<span class="cdot" style="background:${colorVars(next.color).dot}" aria-hidden="true"></span>`;
   const action = next.source === "moodle"
     ? `<a class="btn-hero" href="${escapeHtml(next.url)}" target="_blank" rel="noopener">Avaa Moodlessa ${icon("external")}</a>`
@@ -173,7 +174,7 @@ function otherDeadlines(data, now) {
       <span class="dr-d">${shortDate(e.time)}</span>
       <span class="dr-c">${e.course || e.source === "moodle" ? `<span class="cdot" style="background:${colorVars(e.color).dot}"></span>${escapeHtml(e.courseName)}` : ""}</span>
       <span class="dr-t">${escapeHtml(e.title)}</span>
-      <span class="dr-s">${e.source === "own" ? `<span class="dr-own">${postIt("pit")}Oma merkintä</span>` : `Moodle · klo ${clock(e.time)}`}</span>
+      <span class="dr-s">${e.source === "own" ? `<span class="dr-own">${postIt("pit")}Oma merkintä</span> · ${eventTimeText(e)}` : `Moodle · ${eventTimeText(e)}`}</span>
       <span class="dr-l${e.time < now ? " late" : ""}">${leftLabel(e.time, now)}</span>
     </a>`;
   const hidden = items.length - LIST_VISIBLE;
@@ -184,38 +185,6 @@ function otherDeadlines(data, now) {
       ${hidden > 0 ? `<button class="more-btn" type="button" data-action="toggle-more" aria-expanded="${showAll}">
         ${showAll ? "Näytä vähemmän" : `Näytä ${hidden} seuraavaa`} ${icon("chevron", { className: showAll ? "flip" : "" })}</button>` : ""}
     </section>`;
-}
-
-// Kurssi päättyi (ehdotus päättyneisiin) tai päättyy pian ja tiedostoja on tallentamatta
-function endingCards(summaries) {
-  let html = "";
-  for (const { course, s } of summaries) {
-    if (s.ended) {
-      html += `
-        <div class="card">
-          <strong>${s.endedInMoodle ? `Moodle näyttää kurssin ${escapeHtml(course.name)} menneissä kursseissa.` : `${escapeHtml(course.name)} päättyi ${formatDay(course.end * 1000, true)}.`}</strong>
-          Siirretäänkö se päättyneisiin?
-          ${s.unsaved > 0 ? `<div class="muted">Kurssilla on vielä ${s.unsaved} tallentamatonta tiedostoa.</div>` : ""}
-          <div class="actions">
-            <button class="btn primary" data-action="complete" data-course="${course.id}">Siirrä päättyneisiin</button>
-            <button class="btn" data-action="not-yet" data-course="${course.id}">Ei vielä</button>
-            ${s.unsaved > 0 && s.content ? `<button class="btn" data-action="save-course" data-moodle="${course.moodleId}" ${savingCourses.has(course.moodleId) ? "disabled" : ""}>${saveCourseLabel(s, course.moodleId)}</button>` : ""}
-          </div>
-        </div>`;
-    } else if (s.endingSoon && (s.unsaved > 0 || s.unknownFolders > 0)) {
-      html += `
-        <div class="card warn">
-          <strong>${escapeHtml(course.name)} päättyy ${s.daysLeft === 1 ? "huomenna" : `${s.daysLeft} päivän päästä`} (${formatDay(course.end * 1000, true)}).</strong>
-          <div>${s.unsaved ? `${s.unsaved} ${s.unsaved === 1 ? "tiedosto" : "tiedostoa"} on vielä tallentamatta. ` : ""}${s.unknownFolders ? "Osa Moodle-kansioista on vielä tarkistamatta. " : ""}Kurssin materiaalit voivat poistua näkyvistä kurssin päätyttyä.</div>
-          <div class="actions">
-            ${s.content ? `<button class="btn primary" data-action="save-course" data-moodle="${course.moodleId}" ${savingCourses.has(course.moodleId) ? "disabled" : ""}>${saveCourseLabel(s, course.moodleId)}</button>`
-              : `<button class="btn primary" data-action="open-course-moodle" data-moodle="${course.moodleId}">Avaa Moodlessa</button>`}
-            <button class="btn" data-action="open-course" data-course="${course.id}">Näytä kurssi</button>
-          </div>
-        </div>`;
-    }
-  }
-  return html;
 }
 
 function newSection(summaries) {
@@ -248,7 +217,7 @@ export function render(ctx) {
   const summaries = data.courses.map(course => ({ course, s: courseSummary(data, course, ctx.exists, now) }));
 
   let html = `<h1 class="sr-only">Tänään</h1>`;
-  if (data.settings.onboarded) html += `<div class="h-status">${renderSync(ctx, summaries)}</div>`;
+  if (data.settings.onboarded) html += `<div class="h-status">${renderSync(ctx, { homeSummaries: summaries })}</div>`;
   if (state.message) html += `<div class="notice ${state.message.kind}">${escapeHtml(state.message.text)}</div>`;
 
   if (!data.settings.onboarded) {
@@ -297,8 +266,24 @@ export function render(ctx) {
   html += otherDeadlines(data, now);
 
   const attention = attentionView.render(ctx);
-  if (attention.trim()) {
-    html += `<section class="dlist"><h2>Vaatii huomiota <span class="badge">${attentionCount(data, ctx.exists)}</span></h2>${attention}</section>`;
+  const taskNotices = [];
+  for (const {course,s} of summaries) {
+    if (course.status === "completed" || !course.moodleId) continue;
+    const dates = (data.deadlines.items || []).filter(d=>d.moodleId===course.moodleId);
+    const alerts = new Map();
+    for (const d of dates) {
+      const change = changeText(d,now);
+      if (!d.submitted && change && d.change.from > d.time) alerts.set(d.url,{name:d.name,text:change});
+    }
+    for (const t of courseTasks(s.content,dates,data.deadlines.observations)) {
+      if (!["draft","reopened"].includes(t.status)) continue;
+      const change = alerts.get(t.url)?.text;
+      alerts.set(t.url,{name:t.name,text:[submissionLabels[t.status],change].filter(Boolean).join(" · ")});
+    }
+    for (const [url,a] of alerts) taskNotices.push(`<p><a href="${escapeHtml(url)}" target="_blank" rel="noopener">${escapeHtml(a.name)}</a> · ${escapeHtml(course.name)} · ${escapeHtml(a.text)}</p>`);
+  }
+  if (attention.trim() || taskNotices.length) {
+    html += `<section class="dlist"><h2>Vaatii huomiota <span class="badge">${attentionCount(data, ctx.exists)+taskNotices.length}</span></h2>${taskNotices.join("")}${attention}</section>`;
   }
   html += newSection(summaries);
   return html;
@@ -323,20 +308,13 @@ export function bind(root, ctx) {
     const { data } = ctx;
     try {
       if (await handleSync(el.dataset.action, ctx)) return;
+      if (await handleEnding(el, ctx)) return;
       switch (el.dataset.action) {
         case "toggle-more": showAll = !showAll; ctx.render(); break;
         case "onboarding": chrome.tabs.create({ url: chrome.runtime.getURL("onboarding.html") }); break;
         case "import": ctx.setView("courses", { autoImport: true }); break;
         case "open-moodle": chrome.tabs.create({ url: `${moodleBase(data.settings)}/my/` }); break;
-        case "open-course-moodle": chrome.tabs.create({ url: `${moodleBase(data.settings)}/course/view.php?id=${el.dataset.moodle}` }); break;
         case "open-course": ctx.openCourse(el.dataset.course); break;
-        case "save-course": {
-          const result = await saveCourseFiles(el.dataset.moodle, ctx.render);
-          ctx.showMessage(result.kind, result.text);
-          break;
-        }
-        case "complete": await ask("setCourseStatus", { courseId: el.dataset.course, status: "completed", endHandled: true }); break;
-        case "not-yet": await ask("setCourseStatus", { courseId: el.dataset.course, endHandled: true }); break;
         case "grant-home": {
           const note = grantNote(await grantFolderPermission());
           permission = "granted";

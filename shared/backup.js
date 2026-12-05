@@ -43,6 +43,7 @@ export function backupObject(data, owner, now = Date.now()) {
     viewPrefs: data.viewPrefs,
     bookmarks: data.bookmarks,
     savedTexts: data.savedTexts,
+    publications: data.publications || {},
     files: Object.values(data.downloads).filter(isSavedFile).map(d => ({ ...d, downloadId: null }))
   };
 }
@@ -73,6 +74,7 @@ export function parseBackup(text) {
     calendarPrefs: isObject(raw.calendarPrefs) ? raw.calendarPrefs : {},
     viewPrefs: isObject(raw.viewPrefs) ? raw.viewPrefs : {},
     bookmarks: list(raw.bookmarks).filter(b => typeof b.id === "string" && typeof b.courseId === "string" && /^https?:\/\//i.test(b.url || "")),
+    publications: isObject(raw.publications) ? Object.fromEntries(Object.entries(raw.publications).filter(([, p]) => isObject(p) && Array.isArray(p.authors) && p.authors.every(a=>typeof a === "string") && ["title","date","url","accessed","publisher"].every(k=>typeof p[k] === "string"))) : {},
     savedTexts: list(raw.savedTexts).filter(t => typeof t.id === "string" && typeof t.courseId === "string" && typeof t.path === "string"),
     files: list(raw.files).filter(f => typeof f.id === "string" && isSavedFile(f))
   };
@@ -116,6 +118,7 @@ export function restoreChanges(backup, settings) {
     viewPrefs: backup.viewPrefs,
     bookmarks: backup.bookmarks,
     savedTexts: backup.savedTexts,
+    publications: backup.publications || {}, recentCitationId: "",
     downloads: Object.fromEntries(backup.files.map(f => [f.id, f]))
   };
 }

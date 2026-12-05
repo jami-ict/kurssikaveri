@@ -29,10 +29,16 @@
     article th, article td { border: 1px solid #ddd5c6; padding: 6px 8px; text-align: left; vertical-align: top; }
     article a { color: #28513f; }
     .empty { max-width: 560px; margin: 60px auto; padding: 24px; background: #fff; border-radius: 14px; }
+    .sheet { width: 100%; border-collapse: collapse; }
+    .sheet > * > tr > td { padding: 0; }
+    .src a { color: inherit; }
+    /* Paperilla: Chromen ylä- ja alatunnisteet pois (sivun reunus 0), reunukset tulevat .gap-riveistä ja sivupehmusteesta */
+    @page { margin: 0; }
     @media print {
       .bar { display: none; }
       body { background: #fff; }
-      main { margin: 0; padding: 0; max-width: none; box-shadow: none; border-radius: 0; }
+      main { margin: 0; padding: 0 18mm; max-width: none; box-shadow: none; border-radius: 0; }
+      .sheet .gap { height: 15mm; }
       article a { color: inherit; }
       article pre, article table, article img, article blockquote { break-inside: avoid; }
     }

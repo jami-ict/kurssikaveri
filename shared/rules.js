@@ -20,7 +20,7 @@ import { pickColor } from "./colors.js";
 export const TYPES = {
   lecture:    { label: "Luento",         prefix: "Luento",    folder: "Luennot",        words: ["lecture", "luento", "luennon", "luennot", "luentotallenne", "luentokalvot", "slides", "kalvot", "lect"] },
   exercise:   { label: "Harjoitus",      prefix: "Harjoitus", folder: "Harjoitukset",   words: ["exercise", "harjoitus", "harjoitukset", "demo", "ex", "harj"] },
-  assignment: { label: "Tehtävänanto",   prefix: "Tehtava",   folder: "Tehtävänannot",  words: ["assignment", "tehtava", "tehtavananto", "task"] },
+  assignment: { label: "Tehtävänanto",   prefix: "Tehtävä",   folder: "Tehtävänannot",  words: ["assignment", "tehtava", "tehtavananto", "task"] },
   reading:    { label: "Lukumateriaali", prefix: "Luku",      folder: "Lukumateriaali", words: ["reading", "luku", "artikkeli", "article", "chapter"] },
   other:      { label: "Muu",            prefix: "",          folder: "Muut",           words: [] }
 };
@@ -51,7 +51,7 @@ const MAX_PATH = 150;
 
 const NOISE_WORDS = new Set(["final", "copy", "kopio", "draft", "uusi", "new", "versio", "version", "v"]);
 
-// ä → a, ö → o jne. Nimetyissä tiedostoissa käytetään vain ASCII-merkkejä; kansioiden nimissä ä/ö säilyvät.
+// ä → a, ö → o jne. Käytetään sanojen vertailuun, ei tiedostonimen muodostamiseen.
 export function asciiFold(text) {
   return text.normalize("NFKD").replace(/[̀-ͯ]/g, "");
 }
@@ -60,6 +60,7 @@ export function asciiFold(text) {
 export function cleanName(text) {
   return String(text || "")
     .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "")
+    .replace(/[\p{Cc}\p{Cf}]/gu, "") // näkymättömät merkit (esim. tavutusvihje U+00AD), joita Chrome ei hyväksy nimiin
     .replace(/\s+/g, " ")
     .trim()
     .replace(/^\.+/, "")
@@ -88,7 +89,11 @@ export function shortenFile(fileName, max = MAX_FILE) {
 }
 
 function nameWords(stem) {
-  return asciiFold(stem).match(/[A-Za-z]+|\d+/g) || [];
+  return stem.normalize("NFC").match(/\p{L}[\p{L}\p{M}]*|\d+/gu) || [];
+}
+
+function wordKey(word) {
+  return asciiFold(word).toLowerCase();
 }
 
 // Ehdottaa tyypin ja uuden nimen.
@@ -100,18 +105,18 @@ function nameWords(stem) {
 export function suggestName(originalName, sourceFileName = "", section = "") {
   const { stem, ext } = splitExtension(originalName);
   const words = nameWords(stem);
-  const lower = words.map(w => w.toLowerCase());
+  const keys = words.map(wordKey);
   const used = new Set();
 
   let type = null, number = null, typeWord = null;
-  for (let i = 0; i < lower.length; i++) {
-    const key = Object.keys(TYPES).find(k => TYPES[k].words.includes(lower[i]));
+  for (let i = 0; i < keys.length; i++) {
+    const key = Object.keys(TYPES).find(k => TYPES[k].words.includes(keys[i]));
     if (key) {
       type = key;
       typeWord = words[i];
       used.add(i);
-      if (i + 1 < lower.length && /^\d+$/.test(lower[i + 1]) && lower[i + 1].length <= 3) {
-        number = parseInt(lower[i + 1], 10);
+      if (i + 1 < keys.length && /^\d{1,3}$/.test(keys[i + 1])) {
+        number = Number(keys[i + 1]);
         used.add(i + 1);
       }
       break;
@@ -120,16 +125,16 @@ export function suggestName(originalName, sourceFileName = "", section = "") {
 
   // Opettajan tiedostonimessä voi olla luentonumero, vaikka Moodle-otsikko on pelkkä "Luentokalvot".
   if (type && number === null && sourceFileName) {
-    const source = nameWords(splitExtension(sourceFileName).stem);
+    const source = nameWords(splitExtension(sourceFileName).stem).map(wordKey);
     const index = source.findIndex((word, i) =>
-      TYPES[type].words.includes(word.toLowerCase()) && /^\d{1,3}$/.test(source[i + 1]));
+      TYPES[type].words.includes(word) && /^\d{1,3}$/.test(source[i + 1]));
     if (index >= 0) number = Number(source[index + 1]);
   }
 
   const titleWords = [];
-  lower.forEach((word, i) => {
+  keys.forEach((word, i) => {
     if (used.has(i) || NOISE_WORDS.has(word)) return;
-    if (/^\d+$/.test(word) && i > 0 && NOISE_WORDS.has(lower[i - 1])) return;
+    if (/^\d+$/.test(word) && i > 0 && NOISE_WORDS.has(keys[i - 1])) return;
     titleWords.push(words[i]);
   });
   let title = titleWords.join("-");
@@ -159,7 +164,10 @@ function distinguishingTitle(text, isFile = true) {
   const stem = isFile ? splitExtension(String(text || "")).stem : String(text || "");
   const typeWords = new Set(Object.values(TYPES).flatMap(t => t.words));
   return nameWords(stem)
-    .filter(w => /^[A-Za-z]{2,}$/.test(w) && !typeWords.has(w.toLowerCase()) && !NOISE_WORDS.has(w.toLowerCase()))
+    .filter(word => {
+      const key = wordKey(word);
+      return /^\p{L}[\p{L}\p{M}]+$/u.test(word) && !typeWords.has(key) && !NOISE_WORDS.has(key);
+    })
     .slice(0, 5).join("-");
 }
 
@@ -167,7 +175,10 @@ function distinguishingTitle(text, isFile = true) {
 export function swapPrefix(fileName, oldType, newType) {
   const oldPrefix = TYPES[oldType] ? TYPES[oldType].prefix : "";
   const newPrefix = TYPES[newType] ? TYPES[newType].prefix : "";
-  if (oldPrefix && fileName.startsWith(oldPrefix)) return newPrefix + fileName.slice(oldPrefix.length);
+  // Tunnista myös aiemmissa asennuksissa käytetty Tehtava-etuliite.
+  if (oldPrefix && asciiFold(fileName.slice(0, oldPrefix.length)) === asciiFold(oldPrefix)) {
+    return newPrefix + fileName.slice(oldPrefix.length);
+  }
   if (!oldPrefix && newPrefix) return `${newPrefix}_${fileName}`;
   return fileName;
 }
@@ -278,7 +289,9 @@ export function parseTags(text) {
 }
 
 // Aiemmin käytetyt tagit ehdotuksiksi: useimmin käytetyt ensin, tasatilanteessa viimeksi käytetty.
-export function usedTags(savedTexts) {
+// vaultTags = Obsidian-holvin tagit [{ tag, count }] (shared/vaultTags.js). Omat tallennukset ovat myös
+// holvissa, joten käyttökerroista otetaan suurempi (ei lasketa kahdesti). Kirjoitusasu: ensin Kurssikaverin.
+export function usedTags(savedTexts, vaultTags = []) {
   const stats = new Map();
   for (const t of savedTexts) {
     for (const tag of t.tags || []) {
@@ -288,6 +301,12 @@ export function usedTags(savedTexts) {
       s.last = Math.max(s.last, t.saved || 0);
       stats.set(key, s);
     }
+  }
+  for (const { tag, count } of vaultTags) {
+    const key = tag.toLowerCase();
+    const s = stats.get(key);
+    if (s) s.count = Math.max(s.count, count);
+    else stats.set(key, { tag, count, last: 0 });
   }
   return [...stats.values()].sort((a, b) => b.count - a.count || b.last - a.last).map(s => s.tag);
 }

@@ -279,6 +279,25 @@ export async function writeInDir(dir, name, content, { waits = RETRY_WAITS, slee
   }
 }
 
+// Iso tiedosto (video) kirjoitetaan sitä mukaa kuin se latautuu, joten se ei ole koskaan kokonaan muistissa.
+// Chrome kirjoittaa .crswap-tiedostoon ja vaihtaa sen paikalleen vasta lopussa (pipeTo sulkee kirjoituksen).
+// Jos lataus keskeytyy, pipeTo peruu kirjoituksen, ja juuri luotu tyhjä tiedosto poistetaan.
+// Virtaa ei voi lukea uudelleen, joten kirjoitusta ei yritetä uudelleen kuten writeInDir-funktiossa.
+// path on uniquePath-funktion antama vapaa nimi: poistettava tiedosto on aina tämän kutsun luoma.
+export async function writeStream(path, stream) {
+  const root = await writableRoot();
+  const parts = split(path);
+  const dir = await dirAt(root, parts.slice(0, -1), true);
+  const name = parts[parts.length - 1];
+  const file = await dir.getFileHandle(name, { create: true });
+  try {
+    await stream.pipeTo(await file.createWritable());
+  } catch (error) {
+    try { await dir.removeEntry(name); } catch (e) { /* jo poistettu */ }
+    throw error;
+  }
+}
+
 export async function readFile(path) {
   const root = await writableRoot();
   const parts = split(path);

@@ -3,8 +3,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
-import { renderSelection, selectionText, webAddress } from '../views/selectionView.js';
+import { renderSelection, selectionText, webAddress, previewText } from '../views/selectionView.js';
 import { parseTags } from '../shared/rules.js';
+import { citationParts } from '../shared/citation.js';
+import { citationFields, previewParts, TYPE_MISSING } from '../views/citationFields.js';
+import { sourceInfo, sourceParts, sourceFrontmatter } from '../shared/source.js';
 
 function state() {
   return {data:{settings:{storage:'downloads'},courses:[{id:'c1',name:'Backend',status:'active'},{id:'c2',name:'Data',status:'completed'}],bookmarks:[]},selection:{url:'https://example.org/article',title:'Artikkeli',markdown:'**Teksti** ja [linkki](https://example.org)',text:'Teksti ja linkki'},draft:{courseId:'c1',note:'',tags:'',addLink:false},busy:'',error:'',permission:'granted',saved:null};
@@ -68,11 +71,34 @@ const functions=source.slice(source.indexOf('function selectionDocument('),sourc
 function backend(bookmarks=[]) {
   let data={courses:[{id:'c1',name:'Backend'}],bookmarks:structuredClone(bookmarks),savedTexts:[],viewPrefs:{}};
   let fail=false, writes=[];
-  const context=vm.createContext({Date,JSON,String,Array,Boolean,parseTags,pad2:n=>String(n).padStart(2,'0'),CLIP_DIR:'Omat tallennukset',newId:()=>`id${data.savedTexts.length}`,shorten:v=>v,loadAll:async()=>structuredClone(data),save:async changes=>{data={...data,...changes};},writeCourseText:async(_data,_course,path,body,overwrite)=>{if(fail) throw new Error('kirjoitusvirhe'); writes.push({path,body,overwrite}); return path;},scheduleCourseContents:()=>{}});
+  const context=vm.createContext({Date,JSON,String,Array,Boolean,citationParts,parseTags,sourceInfo,sourceParts,sourceFrontmatter,pad2:n=>String(n).padStart(2,'0'),CLIP_DIR:'Omat tallennukset',newId:()=>`id${data.savedTexts.length}`,shorten:v=>v,loadAll:async()=>structuredClone(data),save:async changes=>{data={...data,...changes};},writeCourseText:async(_data,_course,path,body,overwrite)=>{if(fail) throw new Error('kirjoitusvirhe'); writes.push({path,body,overwrite}); return path;},scheduleCourseContents:()=>{}});
   vm.runInContext(functions,context);
   return {run:fields=>context.saveSelection(fields),get data(){return data;},writes,setFail:()=>{fail=true;}};
 }
 const fields={url:'https://example.org/article',title:' Artikkeli ',markdown:'## Valittu\n\n**Muotoilu säilyy tiedostossa**',courseId:'c1',note:'  Oma\n huomautus  ',tags:['#projekti','oma idea'],addLink:false};
+
+test('SAMK-muotoilu säilyttää nimikirjaimet, päivämäärän ja päiväämättömän sivun hakupäivän',()=>{
+  const source={authors:['Esimerkki, Aino','Toinen, Matti'],type:'news',date:'2025-03-18',title:'Uutinen',url:'https://example.org',accessed:'2026-12-05',publisher:'Lehti'};
+  assert.deepEqual(citationParts(source,'8–10'),{entry:'Esimerkki, A. & Toinen, M. (18.3.2025). Uutinen. Lehti. https://example.org',inline:'(Esimerkki & Toinen, 2025, s. 8–10)'});
+  assert.equal(citationParts({...source,authors:[],date:''}).entry,'Uutinen. (n.d.). Lehti. Haettu 5.12.2026 osoitteesta https://example.org');
+});
+
+test('saman julkaisun kahdesta katkelmasta saa eri tekstiviittaukset ja yhteisen lähdeluettelomerkinnän',async()=>{
+  const b=backend();
+  const source={authors:['Esimerkkilaitos'],title:'Ohje',type:'report',date:'2025',accessed:'2026-12-05',publisher:'',url:fields.url};
+  await b.run({...fields,citation:{source,location:'8'}});
+  const first=b.data.savedTexts[0];
+  await b.run({...fields,citation:{id:first.publicationId,source,location:'42'}});
+  assert.equal(Object.keys(b.data.publications).length,1);
+  assert.equal(b.data.recentCitationId,b.data.savedTexts[1].id);
+  assert.equal(b.data.savedTexts[1].excerpt,fields.markdown);
+  assert.ok(b.writes[0].body.includes('(Esimerkkilaitos, 2025, s. 8)'));
+  assert.ok(b.writes[1].body.includes('(Esimerkkilaitos, 2025, s. 42)'));
+  for(const w of b.writes) assert.ok(w.body.includes('Esimerkkilaitos. (2025). Ohje. https://example.org/article'));
+  const last=b.data.recentCitationId;
+  await b.run(fields);
+  assert.equal(b.data.recentCitationId,last);
+});
 
 test('oikea taustatoiminto tallentaa koko Markdownin, tagit ja huomautuksen ilman sivun linkitystä',async()=>{
   const b=backend(); const saved=await b.run(fields);
@@ -100,4 +126,84 @@ test('kirjoitusvirhe tai virheellinen syöte ei luo onnistunutta tallennusta tai
   const c=backend(); await assert.rejects(c.run({...fields,url:'javascript:alert(1)'}));
   await assert.rejects(c.run({...fields,markdown:' '}));
   assert.equal(c.writes.length,0);
+});
+
+test('esikatselu katkaistaan sanan rajalta, lyhyt valinta näkyy kokonaan', () => {
+  const short = 'Lyhyt valinta.';
+  assert.equal(previewText(short), short);
+  const words = Array.from({ length: 80 }, (_, i) => `sana${i}`).join(' ');
+  const cut = previewText(words);
+  assert.ok(cut.length <= 301);
+  assert.ok(cut.endsWith('…'));
+  assert.ok(words.startsWith(cut.slice(0, -1)));
+  assert.match(cut, /sana\d+…$/);
+  assert.equal(words[cut.length - 1], ' ', 'katkaisukohta on sanavälissä');
+  const long = 'x'.repeat(500);
+  assert.equal(previewText(long), 'x'.repeat(300) + '…');
+  assert.equal(previewText('a'.repeat(250) + ', ' + 'b'.repeat(60)), 'a'.repeat(250) + '…');
+});
+
+test('lähde näkyy ylärivillä: otsikko linkkinä alkuperäiselle sivulle, ei erillistä avattavaa kohtaa', () => {
+  const s = state();
+  s.selection.title = 'Prismoissa hinta laski';
+  s.selection.url = 'https://yle.fi/a/74-123';
+  const html = renderSelection(s);
+  assert.ok(!html.includes('Lähde ja osoite'));
+  assert.match(html, /Valinta sivulta yle\.fi<a class="sel-title" href="https:\/\/yle\.fi\/a\/74-123" title="Prismoissa hinta laski\nhttps:\/\/yle\.fi\/a\/74-123" data-action="source">Prismoissa hinta laski<\/a>/);
+  s.selection.url = 'javascript:alert(1)';
+  assert.ok(!renderSelection(s).includes('href="javascript'));
+});
+
+test('tagiohje mainitsee Obsidianin vain, kun Obsidian on käytössä', () => {
+  const s = state();
+  assert.ok(renderSelection(s).includes('<small id="sel-tags-help">Erota pilkulla.</small>'));
+  s.data.settings = { storage: 'folder', obsidian: { enabled: true } };
+  assert.ok(renderSelection(s).includes('Erota pilkulla. Tagit tallentuvat Obsidianin tags-ominaisuuteen.'));
+  s.data.settings.obsidian.enabled = false;
+  assert.ok(!renderSelection(s).includes('Obsidianin'));
+});
+
+test('valitun tekstin tiedostoon tulevat sivun kertomat lähdetiedot ja viitattu-päivä', async () => {
+  const b = backend();
+  await b.run({ ...fields, meta: { authors: ['Mika Halonen', 'https://yle.fi/p/1', 'Yle'], publisher: 'Yle', published: '2026-12-05T10:30:00+02:00' } });
+  const body = b.writes[0].body;
+  assert.ok(body.includes('author: "Mika Halonen"'));
+  assert.ok(body.includes('publisher: "Yle"'));
+  assert.ok(body.includes('published: 2026-12-05'));
+  assert.match(body, /Lähde: \[[^\]]+\]\(https:\/\/example\.org\/article\) · Mika Halonen · Yle · julkaistu 5\.12\.2026 · viitattu \d+\.\d+\.\d{4} klo \d+\.\d{2} · valittu teksti/);
+  const c = backend(); await c.run(fields);
+  assert.ok(!c.writes[0].body.includes('author:'));
+  assert.ok(!c.writes[0].body.includes('published:'));
+});
+
+test('lähdetyypin puuttuessa viitettä ei muodosteta, valittuna tyyppi muuttaa päiväyksen', () => {
+  const draft = { withCitation: true, refId: '', refTitle: 'Ohje', refAuthors: 'Testilaitos', refType: '', refDate: '2023-01-25',
+    refAccessed: '2026-12-05', refChanging: false, refPublisher: '', refUrl: 'https://example.org', refLocation: '8', refOpen: true };
+  assert.deepEqual(previewParts(draft), { inline: TYPE_MISSING, entry: TYPE_MISSING });
+  const html = citationFields(draft, {});
+  assert.match(html, /<option value="" disabled selected>Valitse lähdetyyppi/); // kehotetta ei voi valita uudelleen
+  assert.doesNotMatch(html, /name="refLocation"|ref-preview/); // sivu ja esikatselu vasta tyypin jälkeen
+  assert.ok(html.indexOf('name="refType"') < html.indexOf('Muokkaa lähdetietoja')); // tyyppi näkyy myös suljetulla osiolla
+  assert.match(citationFields({ ...draft, refType: 'report' }, {}), />Sivu<input[^>]*name="refLocation"/);
+  const web = citationFields({ ...draft, refType: 'web' }, {});
+  assert.doesNotMatch(web, /name="refLocation"/); // verkkosivulta ei kysytä sivua
+  assert.match(web, /ref-preview/);
+  assert.equal(previewParts({ ...draft, refType: 'web' }).inline, '(Testilaitos, 2023)'); // aiemmin kirjoitettu sivu ei siirry
+  assert.match(web, /Lisää viitteeseen hakupäivä/);
+  assert.match(previewParts({ ...draft, refType: 'report' }).entry, /\(2023\)/);
+  assert.match(previewParts({ ...draft, refType: 'news' }).entry, /\(25\.1\.2023\)/);
+  assert.equal(previewParts({ ...draft, refType: 'report' }).inline, '(Testilaitos, 2023, s. 8)');
+});
+
+test('viitattu kohta SAMKin ohjeen 1.2 mukaan: sivu, luku tai väliotsikko kohta-sanalla', () => {
+  const source = { authors: ['Testilaitos'], date: '2020', title: 'Ohje', type: 'web', publisher: '', url: 'https://example.org', accessed: '2026-12-05' };
+  const at = location => citationParts(source, location).inline;
+  assert.equal(at('23'), '(Testilaitos, 2020, s. 23)');
+  assert.equal(at('23–25'), '(Testilaitos, 2020, s. 23–25)');
+  assert.equal(at('luku 2'), '(Testilaitos, 2020, luku 2)');
+  assert.equal(at('taulukko 12'), '(Testilaitos, 2020, taulukko 12)');
+  assert.equal(at('Viittaamisprosessi'), '(Testilaitos, 2020, kohta Viittaamisprosessi)');
+  assert.equal(at('kohta Viittaamisprosessi'), '(Testilaitos, 2020, kohta Viittaamisprosessi)');
+  assert.equal(at('36:12'), '(Testilaitos, 2020, 36:12)');
+  assert.equal(at(''), '(Testilaitos, 2020)');
 });

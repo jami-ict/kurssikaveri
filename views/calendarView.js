@@ -14,8 +14,9 @@ import { formatDay } from "../shared/status.js";
 import { newId, updateData } from "../shared/store.js";
 import { icon } from "../shared/icons.js";
 import { colorVars, colorForCourse, postIt } from "../shared/colors.js";
-import { allEvents, dateKey, eventLabel, parseDateKey } from "../shared/agenda.js";
+import { allEvents, dateKey, eventLabel, eventTimeText, parseDateKey } from "../shared/agenda.js";
 import { renderSync, handleSync } from "../shared/syncbar.js";
+import { changeText, submissionLabels } from "../shared/courseOverview.js";
 
 const DAY = 86400 * 1000;
 const MONTHS = ["Tammikuu", "Helmikuu", "Maaliskuu", "Huhtikuu", "Toukokuu", "Kesäkuu",
@@ -44,7 +45,6 @@ let keysBound = false;
 
 function startOfDay(ms) { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime(); }
 function firstOfMonth(ms) { const d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), 1).getTime(); }
-function clock(ms) { const d = new Date(ms); return `${d.getHours()}.${String(d.getMinutes()).padStart(2, "0")}`; }
 function shortDay(key) { const ms = parseDateKey(key); return `${WEEKDAY_SHORT[new Date(ms).getDay()]} ${formatDay(ms)}`; }
 
 // ISO-viikkonumero (viikko alkaa maanantaina)
@@ -60,13 +60,13 @@ function relative(key, now) {
   if (days === 0) return "tänään";
   if (days === 1) return "huomenna";
   if (days === -1) return "eilen";
-  return days > 0 ? `${days} päivän päästä` : `${-days} päivää sitten`;
+  return days > 0 ? `${days} päivän kuluttua` : `${-days} päivää sitten`;
 }
 
-function timeText(e) {
-  if (!e.allDay) return `klo ${clock(e.time)}`;
-  return e.type === "deadline" ? "päivän loppuun" : "koko päivä";
-}
+const timeText = eventTimeText;
+
+// Kurssiton oma merkintä (kortin kieleke ja kurssivalinta)
+const NO_COURSE = "Ei liity kurssiin";
 
 // "14", "14.30", "14:30" → "14:30"; tyhjä → ""; virheellinen → null
 function parseTime(text) {
@@ -178,6 +178,7 @@ function fold(e, isFirst, isOpen) {
     body = e.source === "moodle"
       ? `<div class="fbody">
           <div class="kinds"><span class="kind">Moodlesta</span>${e.done ? `<span class="kind">${icon("check")}Palautettu</span>` : ""}</div>
+          ${changeText(e) ? `<p>${escapeHtml(changeText(e))}</p>` : ""}${!e.done && submissionLabels[e.status] ? `<p>${submissionLabels[e.status]}</p>` : ""}
           <div class="acts"><a class="obtn" href="${escapeHtml(e.url)}" target="_blank" rel="noopener">Avaa Moodlessa ${icon("external")}</a></div>
         </div>`
       : `<div class="fbody">
@@ -193,7 +194,7 @@ function fold(e, isFirst, isOpen) {
   return `
     <div class="fold${isFirst ? " first" : ""}${isOpen ? " open" : ""}" style="--c:${c.bg};--ink:${c.ink}">
       <span class="back" aria-hidden="true"></span>
-      <button class="ftab" type="button" data-action="open-fold" data-id="${escapeHtml(e.id)}" tabindex="-1" aria-hidden="true">${tabMark}<span>${escapeHtml(e.courseName || "Oma merkintä")}</span></button>
+      <button class="ftab" type="button" data-action="open-fold" data-id="${escapeHtml(e.id)}" tabindex="-1" aria-hidden="true">${tabMark}<span>${escapeHtml(e.courseName || NO_COURSE)}</span></button>
       <div class="front">
         <button class="fhead" type="button" data-action="open-fold" data-id="${escapeHtml(e.id)}" aria-expanded="${isOpen}"><span class="sr-only">${e.courseName ? escapeHtml(e.courseName) + ", " : ""}</span><b${e.done ? ' class="done"' : ""}>${escapeHtml(e.title)}</b><small>${timeText(e)}</small></button>
         ${body}
@@ -241,7 +242,7 @@ function dialogHtml(data) {
           return chip(c.id, c.name, `<span class="cdot" style="background:${v.dot}"></span>`, v.bg);
         }).join("")}
         ${courses.length ? `<span class="ksep" aria-hidden="true"></span>` : ""}
-        ${chip("", "Oma merkintä", postIt("pit"), "var(--own)").replace('class="chip"', 'class="chip kown"')}
+        ${chip("", NO_COURSE, postIt("pit"), "var(--own)").replace('class="chip"', 'class="chip kown"')}
       </div>
       <span class="flabel" id="t-lab">Tyyppi</span>
       <div class="seg2" role="radiogroup" aria-labelledby="t-lab">
@@ -293,7 +294,7 @@ export function render(ctx) {
 function openDialog(ctx, values) {
   const prefs = ctx.data.calendarPrefs;
   const courses = selectableCourses(ctx.data);
-  // Oletuksena viimeksi käytetty kurssi ("" = Oma merkintä), muuten ensimmäinen kurssi
+  // Oletuksena viimeksi käytetty kurssi ("" = Ei liity kurssiin), muuten ensimmäinen kurssi
   let courseId = prefs.lastCourse;
   if (courseId !== "" && !courses.some(c => c.id === courseId)) courseId = courses.length ? courses[0].id : "";
   dialog = { mode: "new", id: null, title: "", courseId: courseId || null, type: "deadline", time: "", note: "",

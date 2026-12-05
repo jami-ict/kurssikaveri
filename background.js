@@ -18,12 +18,15 @@
 //  - "downloads" = Chromen latauskansio (Downloads/Kurssikaveri/...; vanhoissa asennuksissa StudyHub). Jo tallennettua tiedostoa ei voi
 //                  siirtää, joten "järjestä" lataa sen uudelleen oikeaan paikkaan.
 
+import { citationParts } from './shared/citation.js';
 import { loadAll, save, withLock, moodleBase, newId } from "./shared/store.js";
 import {
   TYPES, COURSE_FILE, suggestName, splitExtension, shortenFile, materialPath, unsortedPath,
   incomingPath, parseTags, cleanName, shorten, courseFolder, semesterFor, newCourse, moodleCourseIdFromUrl, activityIdFromUrl
 } from "./shared/rules.js";
-import { kindOf, contentsMarkdown, relativeToCourse, fileKey, videoInfo, cleanPageTitle } from "./shared/contents.js";
+import { contentsMarkdown, relativeToCourse, fileKey, videoInfo, cleanPageTitle } from "./shared/contents.js";
+import { sourceInfo, sourceParts, sourceFrontmatter } from "./shared/source.js";
+import { kindOf, moodleVideoFile, VIDEO_FILE_TYPES } from "./shared/coursePage.js";
 import { savedEntries, isNew, courseDeadlines, fileCounts, isPresent, existsMap, unreadTabsOf } from "./shared/status.js";
 import { colorForCourse, ensureColors } from "./shared/colors.js";
 import { overviewMarkdown, indexPath } from "./shared/overview.js";
@@ -31,6 +34,7 @@ import { fetchDeadlines, calendarAssignments, fetchMoodleCourses, fetchMoodlePas
 import * as folder from "./shared/fsstore.js";
 import { writeCoursePage } from "./shared/coursefile.js";
 import { BACKUP_PATH, BACKUP_OLD_PATH, backupObject, backupFingerprint, parseBackup } from "./shared/backup.js";
+import { meetingRooms, courseTasks, deadlineSnapshot, changeText, submissionLabels, submissionStatusOf } from "./shared/courseOverview.js";
 
 const RECENT_MOODLE_MS = 15 * 60 * 1000; // "äsken avattu kurssisivu" = 15 min
 
@@ -294,8 +298,7 @@ async function finishDownload(downloadId, state) {
 // Tiedostoa ei voi lukea latauskansiosta, joten se haetaan uudelleen samasta osoitteesta.
 async function transferToFolder(entry, data) {
   try {
-    const blob = await fetchFile(entry.url);
-    await storeInFolder(entry, blob, data);
+    await fetchAndStore(entry, entry.url, data);
     await removeDownload(entry.downloadId);
     entry.downloadId = null;
     delete entry.transfer;
@@ -328,29 +331,159 @@ async function storeInFolder(entry, blob, data, exists = null) {
   await folder.writeFile(target, blob);
   entry.path = target;
   entry.fullPath = target;
+  entry.size = blob.size; // tallennuksen eteneminen megatavuina (shared/syncbar.js)
   entry.stored = "folder";
   entry.state = "complete";
   delete entry.note;
 }
 
-// Hakee tiedoston Moodlesta. Virheviestit kertovat käyttäjälle, miksi tiedostoa ei saatu.
-async function fetchFile(url) {
-  // Moodle sallii selaimen välimuistin 6 tuntia: ilman tätä päivitetyn tiedoston tilalle tallentuisi vanha versio
-  const response = await moodleFetch(url, { cache: "no-store" });
-  if (response.status === 404) throw new Error("Moodle ei löytänyt tiedostoa (404)");
-  if (response.status === 403) throw new Error("ei käyttöoikeutta tiedostoon (403)");
-  if (!response.ok) throw new Error(`Moodle vastasi virheellä ${response.status}`);
-  if (/\/login\//.test(response.url)) throw new Error(LOGIN_ERROR);
-  const type = response.headers.get("content-type") || "";
-  const remote = remoteInfo(response.headers);
-  if (!type.includes("text/html")) return withRemote(await response.blob(), remote);
+// Videot (MP4 ym.) kirjoitetaan opintokansioon sitä mukaa kuin ne latautuvat. Tunnin luentovideo voi olla
+// satoja megatavuja, eikä sitä haeta kokonaan muistiin. Niille ei lasketa sisällön tiivistettä
+// (crypto.subtle.digest tarvitsee koko sisällön kerralla), joten videon kaksoiskappaleita ei tunnisteta.
+// Päivitykset tunnistetaan Moodlen tunnistetiedoista (entry.remote), kuten muissakin tiedostoissa.
+const VIDEO_EXTENSIONS = new Set(VIDEO_FILE_TYPES.map(ext => `.${ext}`));
+const isVideoEntry = entry => VIDEO_EXTENSIONS.has(splitExtension(entry.targetPath || entry.fileName || "").ext.toLowerCase());
 
-  // HTML voi olla oikea tiedosto (esim. Web-sivut-kurssin esimerkkisivu) tai Moodlen oma sivu tiedoston sijaan.
-  // Moodlen omissa sivuissa on M.cfg-asetus; kirjautumissivulla lisäksi logintoken-kenttä.
-  const text = await response.text();
-  if (/name="logintoken"|id="page-login-index"/.test(text)) throw new Error(LOGIN_ERROR);
-  if (/M\.cfg\s*=/.test(text)) throw new Error("Moodle näytti oman sivunsa tiedoston sijaan");
-  return withRemote(new Blob([text], { type }), remote);
+// Videolatausten eteneminen: tallennuksen tunnus → { name, loaded, total, moodleId, fileKey }.
+// Vain taustaskriptin muistissa. Näkymät kysyvät sitä tallennuksen aikana (viesti videoProgress).
+const videoProgress = new Map();
+
+// Laskee virrasta kulkeneet tavut. total = Moodlen ilmoittama koko (Content-Length), 0 = ei tiedossa.
+//   guard = latauksen aikaraja (stallGuard): jokainen pala aloittaa odotuksen alusta. Kun aika loppuu, virta
+//   keskeytetään virheellä: kirjoitus perutaan (Chrome hylkää .crswap-tiedoston) ja Moodle-pyyntö katkeaa.
+function countBytes(body, entry, total, guard) {
+  const info = { name: entry.fileName || splitPath(entry.targetPath), loaded: 0, total, moodleId: entry.moodleId, fileKey: entry.fileKey || "" };
+  videoProgress.set(entry.id, info);
+  return body.pipeThrough(new TransformStream({
+    start(controller) {
+      const stop = () => {
+        try { controller.error(guard.signal.reason); } catch (e) { /* virta jo päättynyt */ }
+      };
+      if (guard.signal.aborted) stop();
+      else guard.signal.addEventListener("abort", stop, { once: true });
+    },
+    transform(chunk, controller) { info.loaded += chunk.byteLength; guard.reset(); controller.enqueue(chunk); }
+  }));
+}
+const splitPath = path => String(path || "").split("/").pop();
+
+function progressOf({ moodleId } = {}) {
+  return [...videoProgress.values()].filter(p => !moodleId || Number(p.moodleId) === Number(moodleId)).map(p => ({ ...p }));
+}
+
+// Hakee tiedoston ja kirjoittaa sen opintokansioon (oman kansion tila)
+async function fetchAndStore(entry, url, data, exists = null) {
+  if (!isVideoEntry(entry)) return storeInFolder(entry, await fetchFile(url), data, exists);
+  const fetched = await fetchFile(url, { stream: true });
+  if (fetched instanceof Blob) return storeInFolder(entry, fetched, data, exists); // pieni HTML-tiedosto
+  const { response, remote, guard } = fetched;
+  const body = countBytes(response.body, entry, (remote && remote.size) || Number(response.headers?.get?.("content-length")) || 0, guard);
+  try {
+    const target = await folder.uniquePath(entry.targetPath);
+    await folder.writeStream(target, body); // virheen jälkeen writeStream poistaa itse luomansa keskeneräisen tiedoston
+    entry.path = target;
+    entry.fullPath = target;
+    entry.size = videoProgress.get(entry.id).loaded;
+  } catch (error) {
+    if (!body.locked) body.cancel().catch(() => {}); // esim. lupa puuttuu ennen kirjoitusta: lataus perutaan
+    if (guard.stalled) throw new Error(`${stallText("lataus")}; ${receivedText(videoProgress.get(entry.id))}`);
+    throw error;
+  } finally {
+    guard.stop();
+    videoProgress.delete(entry.id);
+  }
+  if (remote) entry.remote = remote;
+  entry.stored = "folder";
+  entry.state = "complete";
+  delete entry.note;
+}
+
+// ---------- Pysähtyneen pyynnön aikaraja ----------
+// Kurssin tiedostot tallennetaan yksi kerrallaan yhteisen lukon sisällä. Jos yksi pyyntö jäisi odottamaan dataa,
+// joka ei koskaan tule, koko jono pysähtyisi ilman virheilmoitusta. Siksi Moodle-pyynnöllä on aikaraja:
+// STALL_MS ilman uutta dataa → pyyntö keskeytetään (AbortController), tiedosto jää tallentamatta ja jono jatkuu.
+// Aika lasketaan pyynnön alusta, ja jokainen saapuva pala aloittaa sen alusta: hidas mutta etenevä lataus
+// (esim. satojen megatavujen video) saa valmistua.
+const STALL_MS = 30000;
+const stallText = what => `${what} ei edennyt ${STALL_MS / 1000} sekuntiin`;
+
+function stallGuard() {
+  const controller = new AbortController();
+  let timer = null;
+  const stop = () => clearTimeout(timer);
+  const reset = () => {
+    stop();
+    timer = setTimeout(() => controller.abort(new Error(stallText("pyyntö"))), STALL_MS);
+  };
+  reset();
+  return { signal: controller.signal, reset, stop, get stalled() { return controller.signal.aborted; } };
+}
+
+// Lukee vastauksen sisällön paloina. response.blob() ja response.text() antavat tuloksen vasta kokonaisena,
+// joten niistä ei näkisi, eteneekö lataus. Aikarajan loppuessa luku perutaan.
+async function readBody(response, guard) {
+  const type = response.headers.get("content-type") || "";
+  if (!response.body) return new Blob([], { type });
+  const reader = response.body.getReader();
+  const cancel = () => reader.cancel(guard.signal.reason).catch(() => {});
+  guard.signal.addEventListener("abort", cancel, { once: true });
+  const chunks = [];
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (guard.stalled) throw guard.signal.reason; // peruttu luku päättyy kuin valmis: keskeneräistä ei palauteta
+      if (done) break;
+      chunks.push(value);
+      guard.reset();
+    }
+  } finally {
+    guard.signal.removeEventListener("abort", cancel);
+  }
+  return new Blob(chunks, { type });
+}
+
+// "ennen keskeytystä vastaanotettiin 84 Mt" (videon latauksen tavut, ks. countBytes)
+function receivedText(info) {
+  const loaded = info ? info.loaded : 0;
+  if (!loaded) return "dataa ei vastaanotettu";
+  const value = loaded / 1048576;
+  return `ennen keskeytystä vastaanotettiin ${value < 10 ? value.toFixed(1).replace(".", ",") : Math.round(value)} Mt`;
+}
+
+// Hakee tiedoston Moodlesta. Virheviestit kertovat käyttäjälle, miksi tiedostoa ei saatu.
+//   stream = palautetaan { response, remote, guard } lukematta sisältöä (videot), paitsi HTML-sivu, joka tarkistetaan
+//   aina. Videon aikaraja (guard) siirtyy kutsujalle, joka pysäyttää sen, kun kirjoitus on valmis.
+async function fetchFile(url, { stream = false } = {}) {
+  const guard = stallGuard();
+  let handedOver = false;
+  try {
+    // Moodle sallii selaimen välimuistin 6 tuntia: ilman tätä päivitetyn tiedoston tilalle tallentuisi vanha versio
+    const response = await moodleFetch(url, { cache: "no-store", guard });
+    if (response.status === 404) throw new Error("Moodle ei löytänyt tiedostoa (404)");
+    if (response.status === 403) throw new Error("ei käyttöoikeutta tiedostoon (403)");
+    if (!response.ok) throw new Error(`Moodle vastasi virheellä ${response.status}`);
+    if (/\/login\//.test(response.url)) throw new Error(LOGIN_ERROR);
+    const type = response.headers.get("content-type") || "";
+    const remote = remoteInfo(response.headers);
+    if (!type.includes("text/html") && stream) {
+      handedOver = true;
+      return { response, remote, guard };
+    }
+    const blob = await readBody(response, guard);
+    if (!type.includes("text/html")) return withRemote(blob, remote);
+
+    // HTML voi olla oikea tiedosto (esim. Web-sivut-kurssin esimerkkisivu) tai Moodlen oma sivu tiedoston sijaan.
+    // Moodlen omissa sivuissa on M.cfg-asetus; kirjautumissivulla lisäksi logintoken-kenttä.
+    const text = await blob.text();
+    if (/name="logintoken"|id="page-login-index"/.test(text)) throw new Error(LOGIN_ERROR);
+    if (/M\.cfg\s*=/.test(text)) throw new Error("Moodle näytti oman sivunsa tiedoston sijaan");
+    return withRemote(new Blob([text], { type }), remote);
+  } catch (error) {
+    if (guard.stalled) throw new Error(stallText("lataus"));
+    throw error;
+  } finally {
+    if (!handedOver) guard.stop();
+  }
 }
 
 // ---------- Tiedoston tunnistetiedot ----------
@@ -384,12 +517,18 @@ const LOGIN_ERROR = "Moodle pyysi kirjautumista. Kirjaudu Moodleen ja yritä uud
 
 // fetch Moodleen. Jos haku katkeaa, katsotaan, vastaako Moodle: jos vastaa, istunto on vanhentunut ja Moodle ohjasi
 // koulun kertakirjautumiseen (ks. shared/moodle.js: moodleReachable).
-async function moodleFetch(url, options = {}) {
+//   guard = kutsujan aikaraja (stallGuard), joka jatkuu sisällön luvun ajan. Ilman sitä aikaraja koskee
+//   vastauksen alkua: pyyntö ei jää odottamaan loputtomiin.
+async function moodleFetch(url, { guard = null, ...options } = {}) {
+  const limit = guard || stallGuard();
   try {
-    return await fetch(url, { credentials: "include", ...options });
+    return await fetch(url, { credentials: "include", ...options, signal: limit.signal });
   } catch (error) {
+    if (limit.stalled) throw new Error(stallText("pyyntö"));
     if (await moodleReachable(new URL(url).origin)) throw new Error(LOGIN_ERROR);
     throw new Error("yhteys Moodleen katkesi");
+  } finally {
+    if (!guard) limit.stop();
   }
 }
 
@@ -494,13 +633,16 @@ async function pageContent({ moodleId, title, url, isCurrent, section, sectionOr
     if (previous) for (const item of previous.items) known[item.key || item.cmid] = item;
     content.sections[s.name] = {
       order: s.order,
+      meetings: s.meetings || [],
+      source:s.source,
       updated: now,
       items: s.items.map(item => {
         const before = known[item.key || item.cmid] || elsewhere[item.key || item.cmid] || null;
-        const merged = { ...item, kind: item.kind || kindOf(item.modtype, item.icon, item.name) };
+        const kind = item.modtype === "resource" ? "file" : item.kind || kindOf(item.modtype, item.name);
+        const merged = { ...item, kind };
         merged.firstSeen = before ? (before.firstSeen || 0) : (baseline ? 0 : now);
         if (before) {
-          if (!merged.target && before.target) { merged.target = before.target; merged.kind = before.kind; merged.service = before.service; }
+          if (kind !== "file" && !merged.target && before.target) { merged.target = before.target; merged.kind = before.kind; merged.service = before.service; }
           if (!merged.files && before.files) merged.files = before.files; // kansion sisältö haettu aiemmin
         }
         if (merged.files) merged.files = mergeFolderFiles(merged.files, before, merged.firstSeen, now);
@@ -580,13 +722,26 @@ async function pageStatus({ moodleId }) {
   const deadlines = {};
   for (const d of courseDeadlines(data, moodleId)) if (d.cmid) deadlines[d.cmid] = { time: d.time, label: d.label, overdue: d.overdue, submitted: Boolean(d.submitted) };
   // Koko kurssin tilanne ("Tallenna kurssin kaikki tiedostot")
+  const dates = courseDeadlines(data, moodleId);
+  const tasks = courseTasks(content, dates, data.deadlines.observations);
+  const next = dates.find(d => !d.submitted && d.time >= now);
+  const alerts = dates.filter(d => !d.submitted && changeText(d, now) && d.change.from > d.time && d !== next);
+  for (const d of dates) if (deadlines[d.cmid]?.time === d.time) deadlines[d.cmid].change = changeText(d, now);
+  for (const task of tasks) task.label = submissionLabels[task.status] || "Tarkistamatta";
+  const newSections = Object.entries(content?.sections || {}).map(([section, info]) => ({
+    section, url:info.source, count:info.items.filter(i=>fresh[i.key || i.cmid]).length
+  })).filter(s => s.count && s.url);
+  const end = course?.status === "active" && !course.moodlePast ? course.end * 1000 : 0;
+  const overview = {newSections, ending:end > now && end-now < ENDING_DAYS*DAY_MS ? end : 0, rooms:meetingRooms(content), tasks, next:next && {...next, changeLabel:changeText(next,now)}, alerts};
   const counts = fileCounts(content, entries);
   // Palkin "Kaikki tiedostot koneellasi" vain, kun kaikki välilehdet on luettu ja lataukset ovat valmiit
   const unchecked = !Object.keys((content && content.sections) || {}).length || unreadTabsOf(content).length > 0;
   const downloading = Object.values(entries).filter(d => d.state === "in_progress").length;
-  return { mapped: Boolean(course), courseId: course ? course.id : null, courseName: course ? course.name : "", saved, pending, updated, fresh, deadlines,
+  // Ennen etäluentolinkkejä (2026-12-05) luetuista välilehdistä puuttuu meetings: luetaan kurssi uudelleen heti
+  const contentStale = Object.values(content?.sections || {}).some(info => !Array.isArray(info.meetings));
+  return { overview, contentStale, mapped: Boolean(course), courseId: course ? course.id : null, courseName: course ? course.name : "", saved, pending, updated, fresh, deadlines,
     color: course ? colorForCourse(data, course) : null,   // Moodle-palkin väri (content.css: .studyhub-k1 … k7)
-    course: { unsaved: counts.unsaved, unknownFolders: counts.unknownFolders, total: counts.total, saved: counts.saved,
+    course: { unsaved: counts.unsaved, unknownFolders: counts.unknownFolders, total: counts.total, saved: counts.saved, unsavedVideos: counts.unsavedVideos,
       saving: courseSaves.has(Number(moodleId)), updated: Object.keys(updated).length, unchecked, downloading } };
 }
 
@@ -650,7 +805,7 @@ async function saveFile(request, exists = null) {
   if (isFolderMode(data.settings)) {
     data.downloads[entry.id] = entry;
     try {
-      await storeInFolder(entry, await fetchFile(url), data, exists);
+      await fetchAndStore(entry, url, data, exists);
     } catch (error) {
       if (error.code !== "permission" && error.code !== "missing") { delete data.downloads[entry.id]; throw error; }
       entry.state = "pending";
@@ -675,14 +830,40 @@ async function saveFile(request, exists = null) {
   return { path: entry.path };
 }
 
-// Ponnahdusikkuna: selaimen PDF-katselimessa auki oleva Moodle-tiedosto talteen
-async function saveFromTab({ tabId }) {
+// Avoimen Moodle-tiedoston kurssi ja päättelyn peruste (basis):
+//   folder / activity = tiedosto löytyi kurssin kerätystä sisällöstä, opener = tiedosto avattiin kurssisivulta,
+//   recent = viimeksi avattu Moodle-kurssi enintään 15 min sitten (epävarma), null = kurssia ei tunnistettu
+async function tabFileTarget(data, tab) {
+  const folderFile = findFolderFile(data, tab.url);
+  if (folderFile) return { basis: "folder", moodleId: folderFile.moodleId, folderFile };
+  const cmid = await activityForFile(tab.url);
+  const activity = findActivity(data, cmid);
+  if (activity) return { basis: "activity", moodleId: activity.moodleId, cmid, activity };
+  const opener = tab.openerTabId ? await chrome.tabs.get(tab.openerTabId).catch(() => null) : null;
+  const page = opener ? data.pageCourses[opener.url] : null;
+  if (page) return { basis: "opener", moodleId: page.moodleId, cmid, source: page };
+  const recent = data.lastMoodle && Date.now() - data.lastMoodle.time < RECENT_MOODLE_MS ? data.lastMoodle : null;
+  if (recent) return { basis: "recent", moodleId: recent.moodleId, cmid, source: recent };
+  return { basis: null, moodleId: null, cmid };
+}
+
+// Ponnahdusikkuna näyttää kohdekurssin ennen tallennusta. Kurssi, jota ei ole Kurssikaverissa, ei kelpaa kohteeksi.
+async function tabTarget({ tabId }) {
+  const data = await loadAll();
+  const target = await tabFileTarget(data, await chrome.tabs.get(tabId));
+  const course = mappedCourse(data, target.moodleId);
+  return course ? { basis: target.basis, courseId: course.id } : { basis: null, courseId: null };
+}
+
+// Ponnahdusikkuna: selaimen PDF-katselimessa auki oleva Moodle-tiedosto talteen.
+//   courseId = käyttäjän valitsema kurssi. Se ohittaa epävarman päättelyn, mutta ei kurssin sisällöstä löytynyttä tiedostoa.
+async function saveFromTab({ tabId, courseId }) {
   const data = await loadAll();
   const tab = await chrome.tabs.get(tabId);
   const url = new URL(tab.url);
   url.searchParams.set("forcedownload", "1");
 
-  const folderFile = findFolderFile(data, tab.url);
+  const { folderFile, activity, cmid, source: inferred } = await tabFileTarget(data, tab);
   if (folderFile) {
     return saveFile({
       moodleId: folderFile.moodleId, cmid: folderFile.item.cmid, name: folderFile.file.name, keepName: true,
@@ -691,16 +872,14 @@ async function saveFromTab({ tabId }) {
       section: folderFile.section, sectionOrder: folderFile.sectionOrder, url: url.href
     });
   }
-  const cmid = await activityForFile(tab.url);
-  const activity = findActivity(data, cmid);
   if (activity) {
     return saveFile({ moodleId: activity.moodleId, cmid: activity.cmid, name: activity.name,
       section: activity.section, sectionOrder: activity.sectionOrder, url: url.href });
   }
-  const opener = tab.openerTabId ? await chrome.tabs.get(tab.openerTabId).catch(() => null) : null;
-  const page = opener ? data.pageCourses[opener.url] : null;
-  const source = page || (data.lastMoodle && Date.now() - data.lastMoodle.time < RECENT_MOODLE_MS ? data.lastMoodle : null);
-  if (!source) throw new Error("Kurssia ei tunnistettu. Avaa tiedosto Moodlen kurssisivulta.");
+  const chosen = courseId ? data.courses.find(c => c.id === courseId && mappedCourse(data, c.moodleId) === c) : null;
+  // Toisen kurssin välilehteä ei arvata: valitulla kurssilla tiedosto menee kurssin yleiseen paikkaan
+  const source = chosen && Number(chosen.moodleId) !== Number(inferred?.moodleId) ? { moodleId: Number(chosen.moodleId), section: null, sectionOrder: null } : inferred;
+  if (!source) throw new Error("Kurssia ei tunnistettu. Valitse kurssi tai avaa tiedosto Moodlen kurssisivulta.");
   // Jos aktiviteetti tiedetään mutta sen välilehteä ei ole vielä kerätty, ei arvata välilehteä
   return saveFile({ moodleId: source.moodleId, cmid: cmid || null, name: "", section: cmid ? null : source.section,
     sectionOrder: cmid ? null : source.sectionOrder, url: url.href });
@@ -724,20 +903,33 @@ async function doSaveCourseFiles(moodleId) {
   const data = await loadAll();
   if (!mappedCourse(data, moodleId)) throw new Error("Lisää kurssi ensin Kurssikaveriin.");
   const content = data.courseContent[moodleId];
-  if (!content) throw new Error("Avaa kurssi kerran Moodlessa, niin sen sisältö tulee näkyviin.");
+  if (!content) throw new Error("Kurssin tiedostoja ei ole vielä etsitty Moodlesta. Paina Kurssikaverissa Etsi tiedostot Moodlesta ja yritä sitten uudelleen.");
   const base = moodleBase(data.settings);
   const exists = await existsMap(data.downloads);
   const saved = savedEntries(data, moodleId, exists, true);
 
   const jobs = [];
+  const failed = []; // myös kansiot, joiden tiedostolistaa ei saatu: muut tiedostot tallennetaan silti
+  let folderFailures = 0;
   const sections = Object.entries(content.sections).sort((a, b) => a[1].order - b[1].order);
   for (const [section, info] of sections) {
     for (const item of info.items) {
       if (item.kind === "file" && !saved[fileKey(item.cmid)]) {
         jobs.push({ item, section, sectionOrder: info.order });
+      } else if (item.kind === "video" && item.fileKey && !saved[item.fileKey]) {
+        // Moodleen ladattu video. Osoite tarkistetaan vielä tässä, koska tiedosto haetaan Moodlen kirjautumisella.
+        const video = moodleVideoFile(item.target, base);
+        if (video) jobs.push({ item, video, key: item.fileKey, section, sectionOrder: info.order });
       } else if (item.kind === "folder") {
         let files = item.files;
-        if (!files) files = await loadFolder(base, moodleId, item);
+        if (!files) {
+          try { files = await loadFolder(base, moodleId, item); }
+          catch (error) {
+            failed.push({ name: item.name, where: section, reason: `kansion tiedostolistaa ei saatu: ${failReason(error)}`, url: item.moodleUrl || "" });
+            folderFailures++;
+            continue;
+          }
+        }
         for (const file of files || []) {
           const key = fileKey(item.cmid, file.subpath, file.name);
           if (!saved[key]) jobs.push({ item, file, key, section, sectionOrder: info.order });
@@ -747,50 +939,57 @@ async function doSaveCourseFiles(moodleId) {
   }
 
   let done = 0;
-  const failed = [];
   for (const job of jobs) {
+    const { item, file, video, section, sectionOrder } = job;
     try {
-      if (job.file) {
-        await withLock(() => saveFile({
-          moodleId, cmid: job.item.cmid, fileKey: job.key, name: job.file.name, keepName: true,
-          folder: job.item.name, subpath: job.file.subpath, section: job.section, sectionOrder: job.sectionOrder, url: job.file.url
-        }, exists));
-      } else {
-        const url = await resolveResourceUrl(base, job.item.cmid);
-        await withLock(() => saveFile({
-          moodleId, cmid: job.item.cmid, fileKey: fileKey(job.item.cmid), name: job.item.name,
-          section: job.section, sectionOrder: job.sectionOrder, url
-        }, exists));
-      }
-      done++;
+      const url = file ? file.url : video ? video.url : await resolveResourceUrl(base, item.cmid);
+      const result = await withLock(() => saveFile({
+        moodleId, cmid: item.cmid, fileKey: job.key || fileKey(item.cmid),
+        name: file ? file.name : video ? video.name : item.name, section, sectionOrder, url,
+        ...(file ? { keepName: true, folder: item.name, subpath: file.subpath } : {}),
+        ...(video ? { keepName: true } : {}) // videon oma nimi (IOT.mp4), ei tekstilohkon otsikkoa
+      }, exists));
+      if (!result.pending && !result.already) done++;
     } catch (error) {
       // Mikä jäi tallentamatta ja missä se on: Moodle-palkki ja kurssisivu näyttävät listan ja linkin materiaaliin
       failed.push({
-        name: job.file ? `${job.file.subpath || ""}${job.file.name}` : job.item.name,
-        where: job.file ? `${job.section} › ${job.item.name}` : job.section,
+        name: file ? `${file.subpath || ""}${file.name}` : video ? video.name : item.name,
+        where: file ? `${section} › ${item.name}` : section,
         reason: failReason(error),
-        url: job.item.moodleUrl || ""
+        url: item.moodleUrl || ""
       });
     }
   }
-  return { total: jobs.length, done, failed };
+  // Uusintayritys ohittaa jo jonossa olevat tiedostot. Kerrotaan silti niiden määrä.
+  const { downloads } = await loadAll();
+  const waiting = Object.values(downloads).filter(entry => Number(entry.moodleId) === moodleId && entry.state === "pending").length;
+  return { total: jobs.length + folderFailures, done, waiting, failed };
 }
 
 // Tiedostoaktiviteetin latausosoite: Moodle ohjaa view.php?id=…&redirect=1 → pluginfile.php/…
 async function resolveResourceUrl(base, cmid) {
+  const stalled = () => new Error(`tiedoston osoitetta ei saatu selville, koska ${stallText("pyyntö")}`);
   let url = null;
+  const head = stallGuard();
   try {
-    const head = await fetch(`${base}/mod/resource/view.php?id=${cmid}&redirect=1`, { method: "HEAD", credentials: "include" });
-    if (/pluginfile\.php/.test(head.url)) url = head.url;
-  } catch (e) { /* kokeillaan alla */ }
+    const response = await fetch(`${base}/mod/resource/view.php?id=${cmid}&redirect=1`, { method: "HEAD", credentials: "include", signal: head.signal });
+    if (/pluginfile\.php/.test(response.url)) url = response.url;
+  } catch (e) { /* kokeillaan alla */ } finally { head.stop(); }
+  if (head.stalled) throw stalled(); // sama sivu jäisi todennäköisesti odottamaan uudelleen
   if (!url) {
-    const page = await moodleFetch(`${base}/mod/resource/view.php?id=${cmid}`);
-    if (/\/login\//.test(page.url)) throw new Error(LOGIN_ERROR);
-    if (/pluginfile\.php/.test(page.url)) url = page.url;
-    else {
-      const match = (await page.text()).match(/https?:[^"'\s<>]*pluginfile\.php[^"'\s<>]+/);
-      if (match) url = match[0].replace(/&amp;/g, "&");
-    }
+    const guard = stallGuard();
+    try {
+      const page = await moodleFetch(`${base}/mod/resource/view.php?id=${cmid}`, { guard });
+      if (/\/login\//.test(page.url)) throw new Error(LOGIN_ERROR);
+      if (/pluginfile\.php/.test(page.url)) url = page.url;
+      else {
+        const match = (await (await readBody(page, guard)).text()).match(/https?:[^"'\s<>]*pluginfile\.php[^"'\s<>]+/);
+        if (match) url = match[0].replace(/&amp;/g, "&");
+      }
+    } catch (error) {
+      if (guard.stalled) throw stalled();
+      throw error;
+    } finally { guard.stop(); }
   }
   if (!url) throw new Error("tiedostoa ei löytynyt materiaalin sivulta");
   const parsed = new URL(url);
@@ -800,11 +999,13 @@ async function resolveResourceUrl(base, cmid) {
 
 // Omalle sivulleen aukeavan kansion tiedostot (taustaskriptissä ei ole DOMParseria, siksi säännöllinen lauseke)
 async function loadFolder(base, moodleId, item) {
+  const guard = stallGuard();
   try {
-    const response = await moodleFetch(`${base}/mod/folder/view.php?id=${item.cmid}`);
+    const response = await moodleFetch(`${base}/mod/folder/view.php?id=${item.cmid}`, { guard });
     if (/\/login\//.test(response.url) || new URL(response.url).origin !== new URL(base).origin) throw new Error(LOGIN_ERROR);
     if (!response.ok) throw new Error(`Kansion haku epäonnistui (HTTP ${response.status}).`);
-    const html = await response.text();
+    const html = await (await readBody(response, guard)).text();
+    guard.stop();
     if (/name\s*=\s*["']logintoken["']|id\s*=\s*["']page-login-index["']/i.test(html)) throw new Error(LOGIN_ERROR);
     if (!/class\s*=\s*["'][^"']*\bfoldertree\b[^"']*["']/i.test(html)) {
       throw new Error("Kansion tiedostolistaa ei löytynyt. Avaa kansio Moodlessa ja tarkista käyttöoikeus.");
@@ -830,7 +1031,10 @@ async function loadFolder(base, moodleId, item) {
     });
     return list;
   } catch (error) {
+    if (guard.stalled) throw new Error(`${item.name}: ${stallText("pyyntö")}`);
     throw new Error(`${item.name}: ${failReason(error)}`);
+  } finally {
+    guard.stop();
   }
 }
 
@@ -963,10 +1167,13 @@ function clipDocument(bookmark, course, clip) {
   const title = bookmark.title || clip.title || host || "Tallennettu sivu";
   // created = päivämäärä (sama nimi kuin Obsidian Web Clipperissä, Obsidianin päivämäärätyyppi), time = kellonaika
   const time = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
-  const lines = ["---", `source: ${bookmark.url}`, `title: ${JSON.stringify(title)}`, `created: ${iso}`, `time: ${JSON.stringify(time)}`, `course: ${JSON.stringify(course.name)}`];
+  // Lähdetiedot sivun metatiedoista (shared/source.js); created on samalla lukupäivä (viitattu)
+  const info = sourceInfo(clip.meta && typeof clip.meta === "object" ? clip.meta : {}, bookmark.url);
+  const lines = ["---", `source: ${bookmark.url}`, `title: ${JSON.stringify(title)}`, ...sourceFrontmatter(info), `created: ${iso}`, `time: ${JSON.stringify(time)}`, `course: ${JSON.stringify(course.name)}`];
   if (clip.selection) lines.push("selection: true");
   lines.push("---", "", `# ${title.replace(/\s+/g, " ")}`, "",
-    `Lähde: [${host || "sivu"}](${bookmark.url.replace(/[\s()<>]/g, ch => encodeURIComponent(ch))}) · tallennettu ${now.getDate()}.${now.getMonth() + 1}.${now.getFullYear()}${clip.selection ? " · valittu osa sivusta" : ""}`,
+    [`Lähde: [${host || "sivu"}](${bookmark.url.replace(/[\s()<>]/g, ch => encodeURIComponent(ch))})`, ...sourceParts(info),
+      `viitattu ${now.getDate()}.${now.getMonth() + 1}.${now.getFullYear()}`, ...(clip.selection ? ["valittu osa sivusta"] : [])].join(" · "),
     "", "---", "");
   // Sivun oma pääotsikko pois, jos se on sama kuin yllä
   const body = String(clip.markdown).trim().split("\n");
@@ -1010,7 +1217,14 @@ async function writeCourseText(data, course, relative, body, overwrite) {
       if (!overwrite) path = await folder.uniquePath(path);
       await folder.writeFile(path, body);
     } catch (error) {
-      throw new Error("Kurssikaveri tarvitsee luvan opintokansioon (Asetukset › Tallennus).");
+      console.error("Tekstin kirjoitus epäonnistui", path, error);
+      if (error?.code === "permission" || error?.name === "NotAllowedError") {
+        throw new Error("Kurssikaveri tarvitsee luvan opintokansioon (Asetukset › Tallennus).");
+      }
+      if (error?.code === "missing" || error?.name === "NotFoundError") {
+        throw new Error("Opintokansiota tai kurssin kansiota ei löydy. Tarkista tallennuspaikka kohdasta Asetukset › Tallennus.");
+      }
+      throw new Error(`Tiedostoa ${path.split("/").pop()} ei voitu kirjoittaa (${error?.name || "Error"}: ${error?.message || error}).`);
     }
     return path.slice(dir.length + 1);
   }
@@ -1134,6 +1348,7 @@ async function openSelectionWindow(info, tab) {
   const url = info.frameUrl || info.pageUrl || (tab && tab.url) || "";
   let markdown = "";
   let title = "";
+  let meta = null;
   if (tab && tab.id >= 0) {
     try {
       const target = { tabId: tab.id, frameIds: [info.frameId || 0] };
@@ -1143,11 +1358,12 @@ async function openSelectionWindow(info, tab) {
       const result = frame && frame.result;
       if (result && !result.error && result.selection && result.markdown) markdown = result.markdown;
       if (result && result.title) title = result.title;
+      if (result && result.meta) meta = result.meta;
     } catch (error) { /* sivulle ei voi ajaa skriptiä: käytetään pelkkää tekstiä */ }
   }
   if (!markdown) markdown = String(info.selectionText || "");
   await chrome.storage.session.set({ pendingSelection: {
-    url, title: cleanPageTitle(title || (tab && tab.title) || "", url),
+    url, title: sourceInfo({ ...(meta || {}), title: cleanPageTitle(title || (tab && tab.title) || "", url) }, url).title, meta,
     markdown: markdown.slice(0, 500000), text: String(info.selectionText || '').slice(0, 500000), time: Date.now()
   } });
   await chrome.windows.create({ url: chrome.runtime.getURL("selection.html"), type: "popup", width: 420, height: 620 });
@@ -1159,17 +1375,20 @@ function selectionDocument(selection, course, saved) {
   const title = String(selection.title || host || "Tallennettu teksti").replace(/\s+/g, " ");
   const date = `${saved.getFullYear()}-${pad2(saved.getMonth() + 1)}-${pad2(saved.getDate())}`;
   const clock = `${pad2(saved.getHours())}:${pad2(saved.getMinutes())}`;
-  const lines = ["---", `source: ${selection.url}`, `title: ${JSON.stringify(title)}`, `created: ${date}`, `time: ${JSON.stringify(clock)}`,
+  const info = selection.source || {};
+  const lines = ["---", `source: ${selection.url}`, `title: ${JSON.stringify(title)}`, ...sourceFrontmatter(info), `created: ${date}`, `time: ${JSON.stringify(clock)}`,
     `course: ${JSON.stringify(course.name)}`];
   if (selection.note) lines.push(`note: ${JSON.stringify(selection.note)}`);
   if (selection.tags.length) lines.push("tags:", ...selection.tags.map(tag => `  - ${JSON.stringify(tag)}`)); // Obsidianin tagit
   lines.push("selection: true", "---", "", `# ${title}`, "",
-    `Lähde: [${host || "sivu"}](${selection.url.replace(/[\s()<>]/g, ch => ({ "(": "%28", ")": "%29" })[ch] || encodeURIComponent(ch))}) · tallennettu ${saved.getDate()}.${saved.getMonth() + 1}.${saved.getFullYear()} klo ${saved.getHours()}.${pad2(saved.getMinutes())} · valittu teksti`);
+    [`Lähde: [${host || "sivu"}](${selection.url.replace(/[\s()<>]/g, ch => ({ "(": "%28", ")": "%29" })[ch] || encodeURIComponent(ch))})`, ...sourceParts(info),
+      `viitattu ${saved.getDate()}.${saved.getMonth() + 1}.${saved.getFullYear()} klo ${saved.getHours()}.${pad2(saved.getMinutes())}`, "valittu teksti"].join(" · "));
+  if (selection.citation) lines.push("", "Tekstiviittaus: " + selection.citation.inline, "", "Lähdeluettelomerkintä: " + selection.citation.entry);
   lines.push("", "---", "", String(selection.markdown).trim(), "");
   return lines.join("\n");
 }
 
-async function saveSelection({ url, title, markdown, courseId, note, tags, addLink }) {
+async function saveSelection({ url, title, markdown, courseId, note, tags, addLink, meta, citation }) {
   const data = await loadAll();
   const course = data.courses.find(c => c.id === courseId);
   if (!course) throw new Error("Valitse kurssi.");
@@ -1181,16 +1400,31 @@ async function saveSelection({ url, title, markdown, courseId, note, tags, addLi
     url: address, markdown: text,
     title: String(title || "").replace(/\s+/g, " ").trim().slice(0, 200),
     note: String(note || "").replace(/\s+/g, " ").trim().slice(0, 300),
-    tags: parseTags(Array.isArray(tags) ? tags.join(",") : tags)
+    tags: parseTags(Array.isArray(tags) ? tags.join(",") : tags),
+    source: sourceInfo(meta && typeof meta === "object" ? meta : {}, address) // tekijä, julkaisija, julkaisupäivä
   };
 
   const saved = new Date();
   const stamp = `${saved.getFullYear()}-${pad2(saved.getMonth() + 1)}-${pad2(saved.getDate())} ${pad2(saved.getHours())}${pad2(saved.getMinutes())}`;
+  let publicationId, publication;
+  if (citation) {
+    publicationId = citation.id || newId("p");
+    if (citation.id && !data.publications?.[citation.id]) throw new Error("Lähde puuttuu. Valitse lähde uudelleen.");
+    publication = citation.source;
+    if (!publication?.title?.trim() || !Array.isArray(publication.authors) || !/^https?:\/\//i.test(publication.url)) throw new Error("Tarkista lähteen otsikko ja osoite.");
+    selection.citation = citationParts(publication, citation.location);
+  }
   const name = shorten(selection.title || "Tallennettu teksti", 60) || "Tallennettu teksti";
   const path = await writeCourseText(data, course, `${CLIP_DIR}/${name} - valinta ${stamp}.md`, selectionDocument(selection, course, saved), false);
 
-  data.savedTexts.push({ id: newId("t"), courseId, url: address, title: selection.title, path, saved: saved.getTime(), note: selection.note, tags: selection.tags });
+  const id = newId("t");
+  data.savedTexts.push({ id, ...(citation ? {publicationId, location:citation.location, excerpt:text} : {}), courseId, url: address, title: selection.title, path, saved: saved.getTime(), note: selection.note, tags: selection.tags });
   const changes = { savedTexts: data.savedTexts, viewPrefs: { ...data.viewPrefs, bookmarkCourse: courseId } };
+
+  if (citation) {
+    changes.publications = {...data.publications, [publicationId]:publication};
+    changes.recentCitationId = id;
+  }
 
   // Sivu kurssin omiin linkkeihin vain, jos käyttäjä valitsi sen (olemassa olevaa linkkiä ei muuteta)
   let linked = false;
@@ -1203,7 +1437,7 @@ async function saveSelection({ url, title, markdown, courseId, note, tags, addLi
 
   await save(changes);
   scheduleCourseContents(course);
-  return { course: course.name, path, linked, alreadyLinked, title: selection.title, note: selection.note, tags: selection.tags };
+  return { course: course.name, path, linked, alreadyLinked, inline: selection.citation?.inline || '', title: selection.title, note: selection.note, tags: selection.tags };
 }
 
 // Poistaa tallennetun tekstin kurssin listalta. Tiedosto jää kansioon.
@@ -1340,6 +1574,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
 // Määräajat haetaan, kun Moodle-sivu, ponnahdusikkuna tai Tänään-sivu avataan ja edellisestä
 // hausta on yli maxAge. Kurssien päivämäärät päivitetään kerran vuorokaudessa.
 
+import { ENDING_DAYS } from "./shared/status.js";
+
 const DEADLINE_MAX_AGE = 30 * 60 * 1000;
 const COURSES_MAX_AGE = 24 * 60 * 60 * 1000;
 let moodleRefresh = null;
@@ -1369,11 +1605,17 @@ async function doRefreshMoodle(maxAge) {
 
   if (now - (data.deadlines.fetched || 0) >= maxAge) {
     try {
-      const items = await withSubmissions(base, await fetchDeadlines(base), data.deadlines.items || []);
+      const raw = await fetchDeadlines(base);
+      const sameSource = data.deadlines.base === base;
+      const snapshot = deadlineSnapshot(raw, sameSource ? data.deadlines.snapshot : [], now);
+      const changes = new Map(snapshot.map(d => [d.id,d.change]));
+      const observations = sameSource ? {...data.deadlines.observations} : {};
+      const items = await withSubmissions(base, raw, data.deadlines.items || [], observations);
+      for (const d of items) d.change = changes.get(d.id);
       let calendarChecked = data.deadlines.calendarChecked || 0;
       if (maxAge === 0 || now - calendarChecked >= DAY_MS) {
         try {
-          await addCalendarSubmissions(base, items, now);
+          await addCalendarSubmissions(base, items, now, observations);
           calendarChecked = now;
         } catch (error) {
           result.error = `Palautettujen tehtävien tarkistus jäi kesken. ${error.message}`;
@@ -1381,7 +1623,12 @@ async function doRefreshMoodle(maxAge) {
       }
       await withLock(async () => {
         const fresh = await loadAll();
-        await save({ deadlines: { fetched: Date.now(), items, calendarChecked, error: result.error } });
+        if (moodleBase(fresh.settings) !== base) return;
+        for (const [cmid,record] of Object.entries(fresh.deadlines.base === base ? fresh.deadlines.observations || {} : {})) {
+          if (record.checked > (observations[cmid]?.checked || 0)) observations[cmid] = record;
+        }
+        for (const [cmid,record] of Object.entries(observations)) if (now - record.checked > 180 * DAY_MS) delete observations[cmid]; // vanhat pois
+        await save({ deadlines: { base, snapshot, observations, fetched: Date.now(), items, calendarChecked, error: result.error } });
         for (const course of fresh.courses) if (course.moodleId) scheduleContents(course.moodleId);
       });
       result.deadlines = true;
@@ -1435,7 +1682,7 @@ async function processPending() {
     const entry = data.downloads[job.id];
     if (!entry) continue;
     try {
-      await storeInFolder(entry, await fetchFile(entry.url), data);
+      await fetchAndStore(entry, entry.url, data);
       if (job.type === "transfer") await removeDownload(entry.downloadId);
       entry.downloadId = null;
       delete entry.transfer;
@@ -1613,15 +1860,45 @@ async function assignmentStatus(base, cmid) {
   const response = await moodleFetch(`${base}/mod/assign/view.php?id=${cmid}`, { cache: "no-store" });
   if (/\/login\//.test(response.url)) throw new Error(LOGIN_ERROR);
   if (!response.ok) return null;
-  const html = await response.text();
-  for (const cell of html.matchAll(/<(?:td|div|span)\b[^>]*?\sclass\s*=\s*["']([^"']*)["']/gi)) {
-    const match = cell[1].match(/(?:^|\s)submissionstatus(submitted|draft|new|reopened)(?:\s|$)/);
-    if (match) return match[1];
-  }
-  return null;
+  return submissionStatusOf(await response.text()); // shared/courseOverview.js
 }
 
-async function addCalendarSubmissions(base, items, now) {
+// Kurssisivulla käydessä tarkistetaan kurssin tehtävät, joiden tila on tuntematon tai yli 12 tuntia vanha
+// eikä tehtävää tiedetä palautetuksi (Aikajanan tarkistus kattaa vain lähiaikojen määräajat). Enintään 10 kerralla.
+// Verkkohaut lukon ulkopuolella, tallennus lukon sisällä. Palauttaa tarkistettujen määrän.
+async function checkCourseTasks({ moodleId, force = false }) {
+  const data = await loadAll();
+  const base = moodleBase(data.settings);
+  const now = Date.now();
+  const observations = data.deadlines.base === base ? data.deadlines.observations || {} : {};
+  const tasks = courseTasks(data.courseContent[moodleId], courseDeadlines(data, moodleId), observations)
+    .filter(t => t.cmid && t.status !== "submitted" && (force || !t.checked || now - t.checked > 12 * 60 * 60 * 1000))
+    .sort((a, b) => (a.checked || 0) - (b.checked || 0)).slice(0, 10);
+  if (!tasks.length) return { checked: 0, found: 0 };
+  const found = {};
+  let failure = null;
+  await inParallel(tasks, 3, async t => {
+    try {
+      const status = await assignmentStatus(base, t.cmid);
+      if (status) found[t.cmid] = { status, checked: Date.now() };
+    } catch (error) { failure = failure || error; } // kirjautuminen tai verkko
+  });
+  if (!Object.keys(found).length) {
+    if (failure) throw failure; // esim. "Kirjaudu Moodleen" näkyy Kurssikaverin sivulla
+    return { checked: tasks.length, found: 0 };
+  }
+  await withLock(async () => {
+    const fresh = await loadAll();
+    if (moodleBase(fresh.settings) !== base) return;
+    const merged = { ...(fresh.deadlines.base === base ? fresh.deadlines.observations : {}), ...found };
+    const items = (fresh.deadlines.items || []).map(d => d.module === "assign" && found[d.cmid]
+      ? { ...d, submitted: found[d.cmid].status === "submitted" } : d);
+    await save({ deadlines: { ...fresh.deadlines, base, observations: merged, items } });
+  });
+  return { checked: tasks.length, found: Object.keys(found).length };
+}
+
+async function addCalendarSubmissions(base, items, now, observations) {
   const candidates = await calendarAssignments(base, now - 60 * DAY_MS, now + 30 * DAY_MS);
   const known = new Set(items.map(d => d.id));
   const missing = candidates.filter(d => !known.has(d.id));
@@ -1629,7 +1906,9 @@ async function addCalendarSubmissions(base, items, now) {
   await inParallel(missing, 3, async d => {
     if (failure) return;
     try {
-      if (await assignmentStatus(base, d.cmid) === "submitted") {
+      const status = await assignmentStatus(base, d.cmid);
+      if (status) observations[d.cmid] = {status, checked:Date.now()};
+      if (status === "submitted") {
         items.push({ ...d, submitted: true, overdue: false });
       }
     } catch (error) { failure = error; }
@@ -1641,7 +1920,7 @@ async function addCalendarSubmissions(base, items, now) {
 // Lisää määräaikoihin tiedon palautuksesta (submitted: true). Palautettu tehtävä, joka on kadonnut Moodlen
 // Aikajanalta, pidetään listalla 60 päivää, jotta se näkyy kalenterissa yliviivattuna.
 //   previous = edellisellä kerralla tallennetut määräajat
-async function withSubmissions(base, items, previous) {
+async function withSubmissions(base, items, previous, observations = {}) {
   const now = Date.now();
   const listed = new Set(items.map(i => i.id));
   const before = new Map(previous.map(p => [p.id, p]));
@@ -1651,17 +1930,23 @@ async function withSubmissions(base, items, previous) {
   // Tarkistetaan: Aikajanan palautustehtävät (tulevat ja viikon sisällä menneet) ja Aikajanalta kadonneet,
   // joiden palautusta ei vielä tiedetä (katosiko palautuksen vai poiston takia?)
   const checks = [...items.filter(d => isAssign(d) && d.time >= now - 7 * DAY_MS),
-    ...missing.filter(p => !p.submitted && p.time >= now - 7 * DAY_MS)].slice(0, MAX_STATUS_CHECKS);
+    ...missing.filter(p => !p.submitted && p.time >= now - 7 * DAY_MS)];
+  const candidates = [...new Set(checks.map(d => d.cmid))];
+  candidates.sort((a,b) => (observations[a]?.checked || 0) - (observations[b]?.checked || 0));
   const statuses = new Map();
   let stopped = false;
-  await inParallel([...new Set(checks.map(d => d.cmid))], 3, async cmid => {
+  await inParallel(candidates.slice(0, MAX_STATUS_CHECKS), 3, async cmid => {
     if (stopped) return;
-    try { statuses.set(cmid, await assignmentStatus(base, cmid)); } catch (error) { stopped = true; }
+    try {
+      const status = await assignmentStatus(base, cmid);
+      statuses.set(cmid, status);
+      if (status) observations[cmid] = {status, checked:now};
+    } catch (error) { stopped = true; }
   });
 
   for (const item of items) {
     if (!isAssign(item)) continue;
-    const status = statuses.get(item.cmid);
+    const status = statuses.get(item.cmid) || observations[item.cmid]?.status;
     if (status) item.submitted = status === "submitted";
     else if (before.has(item.id)) item.submitted = Boolean(before.get(item.id).submitted); // ei tarkistettu nyt
   }
@@ -1687,6 +1972,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .catch(error => sendResponse({ ok: false, error: error.message }));
     return true;
   }
+  if (message.action === "checkCourseTasks") { // verkkohaut lukon ulkopuolella, tallennus lukon sisällä
+    checkCourseTasks(message)
+      .then(result => sendResponse({ ok: true, result }))
+      .catch(error => sendResponse({ ok: false, error: error.message }));
+    return true;
+  }
+  if (message.action === "videoProgress") { // lukon ulkopuolella: tallennus pitää lukkoa koko latauksen ajan
+    sendResponse({ ok: true, result: progressOf(message) });
+    return false;
+  }
   if (message.action === "checkUpdates") { // verkkohaut lukon ulkopuolella, tallennus lukon sisällä (checkUpdates)
     checkUpdates(message.moodleId, true)
       .then(result => sendResponse({ ok: true, result }))
@@ -1706,8 +2001,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     addCourseFromPage: () => addCourseFromPage(message),
     saveFile: () => saveFile(message),
     saveFromTab: () => saveFromTab(message),
+    tabTarget: () => tabTarget(message),
     refreshContents: () => writeContents(message.moodleId, true),
     saveUpdate: () => saveUpdate(message),
+    observeSubmission: async () => {
+      const data = await loadAll();
+      const base = moodleBase(data.settings), url = new URL(sender.url);
+      const cmid = Number(url.searchParams.get("id"));
+      if (url.href.split("?")[0] !== base+"/mod/assign/view.php" || !Number.isSafeInteger(cmid) || cmid <= 0 ||
+          !Object.hasOwn(submissionLabels,message.status)) return;
+      const observations = {...(data.deadlines.base === base ? data.deadlines.observations : {}),
+        [cmid]:{status:message.status, checked:Date.now()}};
+      const items = data.deadlines.items.map(d => d.cmid === cmid && d.module === "assign"
+        ? {...d, submitted:message.status === "submitted"} : d);
+      await save({deadlines:{...data.deadlines, base, observations, items}});
+    },
     addBookmark: () => addBookmark(message),
     removeBookmark: () => removeBookmark(message),
     undoBookmark: () => undoBookmark(message),
@@ -1720,7 +2028,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     confirm: () => updateEntry(message.id, { confidence: "high", reason: "Kurssi vahvistettu" }),
     setCourseStatus: () => setCourseStatus(message),
     // Moodle-palkin Avaa Kurssikaverissa avaa kurssin sivun, muuten Tänään-sivu
-    openLibrary: () => openPage(message.courseId ? `library.html#course=${encodeURIComponent(message.courseId)}` : "library.html#home")
+    openLibrary: () => openPage(message.courseId ? `library.html#${message.unfinished ? 'unfinished' : 'course'}=${encodeURIComponent(message.courseId)}` : "library.html#home")
   };
   const handler = handlers[message.action];
   if (!handler) return false;

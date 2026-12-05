@@ -3,7 +3,8 @@
 //
 // Käyttävät sekä taustaskripti (Sisalto.md, Opinnot.md, Moodle-palkki) että sivut (Tänään-sivu, kurssisivu).
 
-import { fileKey } from "./contents.js";
+import { fileKey, itemFileKey } from "./contents.js";
+import { isVideoItem, isVideoName } from "./coursePage.js";
 import { isMoodleDeadline } from "./moodle.js";
 import * as folder from "./fsstore.js";
 
@@ -89,19 +90,29 @@ export function updatedEntries(data, moodleId, exists) {
   return Object.values(savedEntries(data, moodleId, exists)).filter(d => d.update);
 }
 
-// Tiedostojen määrä: tiedostoaktiviteetit + kansioiden tiedostot (kansiot, joiden sisältöä ei tiedetä, erikseen)
+// Tiedostojen määrä: tiedostoaktiviteetit + kansioiden tiedostot + Moodleen ladatut videot
+// (kansiot, joiden sisältöä ei tiedetä, erikseen). unsavedVideos = tallentamattomista videoiden määrä.
 export function fileCounts(content, saved) {
-  let total = 0, savedCount = 0, unknownFolders = 0;
+  let total = 0, savedCount = 0, unknownFolders = 0, unsavedVideos = 0;
   for (const [, info] of sortedSections(content)) {
     for (const item of info.items) {
-      if (item.kind === "file") { total++; if (saved[fileKey(item.cmid)]) savedCount++; }
-      else if (item.kind === "folder") {
+      if (item.kind === "folder") {
         if (!item.files) { unknownFolders++; continue; }
-        for (const f of item.files) { total++; if (saved[fileKey(item.cmid, f.subpath, f.name)]) savedCount++; }
+        for (const f of item.files) {
+          total++;
+          if (saved[fileKey(item.cmid, f.subpath, f.name)]) savedCount++;
+          else if (isVideoName(f.name)) unsavedVideos++;
+        }
+        continue;
       }
+      const key = itemFileKey(item);
+      if (!key) continue;
+      total++;
+      if (saved[key]) savedCount++;
+      else if (isVideoItem(item)) unsavedVideos++;
     }
   }
-  return { total, saved: savedCount, unsaved: total - savedCount, unknownFolders };
+  return { total, saved: savedCount, unsaved: total - savedCount, unknownFolders, unsavedVideos };
 }
 
 // Välilehdet, joita ei ole vielä luettu. Himmennetyt välilehdet (dimTabs) eivät ole puuttuvia: Moodle ei välttämättä
@@ -129,7 +140,9 @@ export function courseSummary(data, course, exists, now = Date.now()) {
     collectedTabs: sections.length,
     totalTabs: Math.max((content?.tabs || []).length, sections.length),
     unreadTabs,
-    materialsUnchecked: Boolean(course.moodleId) && (!sections.length || unreadTabs.length > 0 || counts.unknownFolders > 0),
+    // Materiaaliluettelo on valmis, kun kurssisivu ja sen avattavat välilehdet on luettu. Omalle sivulleen aukeavan
+    // kansion tiedostot selviävät tallennettaessa (unknownFolders), joten ne eivät pidä luetteloa keskeneräisenä.
+    materialsUnchecked: Boolean(course.moodleId) && (!sections.length || unreadTabs.length > 0),
     newItems: newItems(content, now),
     updated: course.moodleId ? updatedEntries(data, course.moodleId, exists) : [], // vaihdettu Moodlessa
     deadlines: course.moodleId ? courseDeadlines(data, course.moodleId).filter(d => d.time >= now - DAY) : [],
@@ -154,14 +167,14 @@ export function formatDeadline(ms) {
   return `${weekday} ${formatDay(ms)} klo ${time}`;
 }
 
-// "huomenna", "3 päivän päästä", "myöhässä"
+// "huomenna", "3 päivän kuluttua", "myöhässä"
 export function relativeDays(ms, now = Date.now()) {
   const startOfDay = t => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
   const days = Math.round((startOfDay(ms) - startOfDay(now)) / DAY);
   if (ms < now) return days === 0 ? "tänään, myöhässä" : "myöhässä";
   if (days === 0) return "tänään";
   if (days === 1) return "huomenna";
-  return `${days} päivän päästä`;
+  return `${days} päivän kuluttua`;
 }
 
 export function courseDates(course) {

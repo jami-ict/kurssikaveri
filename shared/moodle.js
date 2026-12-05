@@ -121,8 +121,10 @@ export function isImportedCourse(id, existing, moodleMap) {
   return Boolean(moodleMap[id]) || existing.some(c => c.moodleId === id);
 }
 
-// Muuttaa Moodlen kurssit tuonnin esikatselun riveiksi
-export function toImportRows(moodleCourses, existing, moodleMap) {
+// Muuttaa Moodlen kurssit tuonnin esikatselun riveiksi.
+// pastIds (valinnainen) = Moodlen menneissä olevat kurssit (fetchMoodlePastIds): niiden tilaksi ehdotetaan
+// Päättynyt, vaikka loppupäivä olisi vielä tulevaisuudessa (esim. kurssi merkitty suoritetuksi).
+export function toImportRows(moodleCourses, existing, moodleMap, pastIds = null) {
   return moodleCourses.map(m => {
     const parsed = parseMoodleCourseName(m.fullname, m.shortname);
     const imported = isImportedCourse(m.id, existing, moodleMap);
@@ -133,7 +135,8 @@ export function toImportRows(moodleCourses, existing, moodleMap) {
       name: parsed.name,
       code: parsed.code,
       semester: semesterFor(m.startdate),
-      status: statusFor(m.startdate, m.enddate),
+      status: pastIds?.has(m.id) ? "completed" : statusFor(m.startdate, m.enddate),
+      moodlePast: pastIds ? pastIds.has(m.id) : undefined,
       start: m.startdate,
       end: m.enddate,
       hidden: m.hidden,

@@ -1,12 +1,14 @@
 {
   "manifest_version": 3,
   "name": "Kurssikaveri",
-  "version": "0.8.3",
+  "version": "0.8.7",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwQlHgRddjMP+uZrbbElsxdVgoOkoW01jQalQNZTD7jP7cgMgB5YOP/WWZBxGe8YlJVbJtf6+Uw9B0taz6OQYIeLCEjED0AnOb1Bx6oMZfbgORGBw8Qnxxakmn9Ueko9XL8yB6AFFH9qzqVfdCo+YJn6q9LY4FpxNdv8Dz9mfTFRZpJrU+bv7gR7wOQEX8xhaSTmZVbhv/zHTcjF0BrjS8sf3FeckewLZfewRusXqKs7FekXX717R7WZPHhm5x906XNmrw6pe3kyakz7m8S0kT2BMIcO8P621gQkSQF42vgisPIEmo2ZtARIGQISrB1Ug0T3c6FyX2rtUGq7fZjG+7wIDAQAB",
   "description": "Järjestää Moodlesta ladatut opiskelumateriaalit kurssikansioihin oikeilla nimillä.",
   "permissions": [
     "downloads",
     "downloads.open",
     "storage",
+    "clipboardWrite",
     "notifications",
     "tabs",
     "webRequest",
@@ -41,7 +43,8 @@
         "icons/kurssikaveri-merkki-vihrea.svg",
         "icons/kurssikaveri-merkki-valkoinen.svg",
         "shared/skins.js",
-        "shared/barState.js"
+        "shared/barState.js",
+        "shared/coursePage.js"
       ],
       "matches": [
         "https://moodle5.samk.fi/*"

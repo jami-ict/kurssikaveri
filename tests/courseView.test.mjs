@@ -102,7 +102,7 @@ test("tyhjiä omia osioita ei synny; Moodlea odottava ja käsin lisätty kurssi 
   ctx.data.downloads.f1 = { id: "f1", courseId: "c2", state: "complete", status: "filed", path: "Data/Oma.pdf", time: Date.now() };
   let html = render(ctx);
   for (const id of ["new", "links", "texts", "deadlines"]) assert.ok(!html.includes(`id="course-body-${id}"`));
-  assert.ok(html.includes("Avaa kurssi kerran Moodlessa"));
+  assert.ok(html.includes("Etsi tiedostot Moodlesta"), "ennen ensimmäistä hakua sama nimi kuin muualla");
   assert.ok(html.includes("Oma.pdf"));
   delete ctx.data.courses[1].moodleId;
   html = render(ctx);
@@ -123,7 +123,7 @@ test("puuttuvat osiot näkyvät myös suljetun Sisältö-kansion yhteenvedossa; 
   await click(ctx, { action: "course-fold", id: "content" });
   const html = render(ctx);
   assert.equal(isOpen(html, "content"), false);
-  assert.match(html, /id="course-summary-content">[^<]*materiaaleja tarkistamatta/);
+  assert.match(html, /id="course-summary-content">[^<]*osa välilehdistä lukematta/);
   assert.ok(html.includes("Puuttuva &lt;img src=x&gt;"));
   assert.ok(html.includes("1 uusi kohde · &lt;img"));
   assert.ok(!html.includes("<img src=x"));

@@ -10,7 +10,7 @@ import { PRESETS, TONES, contrastReport, moodleVars, contrast, previewStyle, mix
 const MOODLE_PAIRS = [
   ["--kk-on-accent", "--kk-accent"], ["--kk-accent", "#ffffff"], ["--kk-text", "--kk-bg"],
   ["--kk-muted", "#ffffff"], ["--kk-new-ink", "--kk-new-bg"], ["--kk-on-warn", "--kk-warn"],
-  // Moodle-palkin avoin kansio, tumma kieleke, avauslinkki ja päivitystunniste (päätös 25).
+  // Moodle-palkin avoin kansio, tumma kieleke, avauslinkki ja päivitystunniste.
   ["--kk-text", "--kk-accent-soft"], ["--kk-accent-ink", "--kk-accent-soft"],
   ["--kk-accent", "--kk-accent-soft"], ["--kk-topbar-ink", "--kk-topbar"],
   ["#ffffff", "--kk-topbar"], ["--kk-warn", "--kk-warn-soft"]

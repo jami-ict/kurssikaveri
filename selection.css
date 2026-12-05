@@ -4,12 +4,11 @@ html.selection-document { width:100%; height:100%; }
 body.popup.selection-window { width:100%; min-width:0; height:100dvh; max-height:none; }
 .popup.selection-window #content { flex:1; max-height:none; }
 .selection-window .sel-origin { margin:0 0 8px; color:var(--muted); font-size:13px; }
+.selection-window .sel-title { display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
+  margin-top:2px; color:var(--text); font-size:13px; font-weight:600; }
+.selection-window a.sel-title { color:var(--accent); }
 .selection-window .sel-quote { margin:0 0 7px; padding:1px 0 1px 9px; border-left:3px solid var(--accent); font-size:14px; line-height:1.5; white-space:pre-wrap; overflow-wrap:anywhere; }
 .selection-window .sel-preview-link { min-height:32px; padding:6px 0; font-size:14px; }
-.selection-window .sel-source { margin:0 0 8px; font-size:13px; overflow-wrap:anywhere; }
-.selection-window .sel-source summary { margin:0; min-height:32px; padding:6px 0; font-size:14px; color:var(--accent); cursor:pointer; }
-.selection-window .sel-source p { margin:4px 0; }
-.selection-window .sel-source a { color:var(--accent); }
 .selection-window .sel-destination { margin:6px 0 5px; font-size:13px; color:var(--muted); overflow-wrap:anywhere; }
 .selection-window .sel-meta { display:grid; gap:8px; }
 .selection-window .sel-tags { display:flex; flex-wrap:wrap; align-items:center; gap:5px; margin:0 0 8px; color:var(--muted); font-size:12px; }
@@ -31,4 +30,7 @@ body.popup.selection-window { width:100%; min-width:0; height:100dvh; max-height
 .selection-window .sel-dialog p { flex:none; margin:0; overflow-wrap:anywhere; }
 .selection-window .sel-dialog form { flex:none; margin:0; }
 .selection-window #sel-preview-body { min-height:0; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; font-size:14px; line-height:1.6; }
+.sel-citation { margin:8px 0; min-width:0; border:1px solid var(--border); border-radius:8px; padding:10px; }
+.sel-citation label, .sel-citation output { display:block; margin:6px 0; overflow-wrap:anywhere; }
+.sel-citation input:not([type=checkbox]), .sel-citation textarea, .sel-citation select { width:100%; }
 @media(max-width:360px) { .selection-window .pp-save-row { grid-template-columns:minmax(0,1fr); } .selection-window .pp-save-row .btn { max-width:none; width:100%; } }

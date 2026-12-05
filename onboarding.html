@@ -8,16 +8,17 @@
   <script type="module" src="shared/theme.js"></script>
 </head>
 <body>
-  <div class="wizard">
-    <div class="wz-top">
-      <span>
-        <img class="brand-logo brand-light" src="icons/kurssikaveri-vaaka-vihrea.svg" alt="Kurssikaveri">
-        <img class="brand-logo brand-dark" src="icons/kurssikaveri-vaaka-valkoinen.svg" alt="Kurssikaveri">
-      </span>
-      <span class="wz-count" id="count"></span>
+  <header class="wz-top">
+    <div class="wz-top-in">
+      <img class="brand-logo" src="icons/kurssikaveri-vaaka-valkoinen.svg" alt="Kurssikaveri">
     </div>
-    <div class="steps" id="steps"></div>
-    <div id="step"></div>
+  </header>
+  <div class="wizard">
+    <div class="wz-body">
+      <span class="sr-only" id="count"></span>
+      <ol class="wz-steps" id="steps" aria-label="Käyttöönoton vaiheet" aria-describedby="count"></ol>
+      <main id="step" class="wz-step"></main>
+    </div>
   </div>
   <script type="module" src="onboarding.js"></script>
 </body>

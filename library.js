@@ -24,7 +24,7 @@ import * as calendarView from "./views/calendarView.js";
 import { icon } from "./shared/icons.js";
 
 const VIEWS = { home: homeView, calendar: calendarView, courses: coursesView, "courses-unsaved": coursesView, "courses-unchecked": coursesView, course: courseView, settings: settingsView };
-const NAV_OF = { home: "home", calendar: "calendar", courses: "courses", "courses-unsaved": "courses", "courses-unchecked": "courses", course: "courses", settings: "settings" };
+const NAV_OF = { home: "home", calendar: "calendar", courses: "courses", "courses-unsaved": "home", "courses-unchecked": "home", course: "courses", settings: "settings" };
 
 // Sivun tila, joka ei tallennu (häviää, kun sivu suljetaan)
 const state = {
@@ -110,7 +110,10 @@ function render() {
   // Tallennusikkunan linkki vie suoraan kurssin Omiin tallennuksiin.
   if (state.openSavedTexts) {
     state.openSavedTexts = false;
-    const heading = main.querySelector('#course-saved-texts');
+    const detail = state.savedTextId && document.getElementById("citation-" + state.savedTextId);
+    if (detail) detail.open = true;
+    state.savedTextId = null;
+    const heading = detail?.querySelector("summary") || main.querySelector('#course-saved-texts');
     heading?.scrollIntoView({ block: 'start' });
     heading?.focus({ preventScroll: true });
   }
@@ -147,9 +150,17 @@ function readHash() {
     state.calDate = /^\d{4}-\d{2}-\d{2}$/.test(hash.slice(9)) ? hash.slice(9) : null;
   } else if (hash.startsWith("course-saved=")) {
     state.view = "course";
-    state.courseId = decodeURIComponent(hash.slice(13));
+    const route = new URLSearchParams(hash);
+    state.courseId = route.get("course-saved");
+    state.savedTextId = route.get("text");
     state.itemFilter = "all";
     state.openSavedTexts = true;
+  } else if (hash.startsWith("unfinished=")) {
+    state.view = "course";
+    state.courseId = decodeURIComponent(hash.slice(11));
+    state.itemFilter = "unfinished";
+    state.courseFolds ??= new Map();
+    state.courseFolds.set(state.courseId, {...state.courseFolds.get(state.courseId), content:true, deadlines:true});
   } else if (hash.startsWith("course=")) {
     state.view = "course";
     state.courseId = decodeURIComponent(hash.slice(7));
@@ -202,9 +213,18 @@ window.addEventListener("hashchange", () => { state.message = null; readHash(); 
 // Kun taustaskripti tallentaa uuden tiedoston tai määräajat päivittyvät, piirretään uudelleen.
 // Muutokset, jotka eivät näy sivuilla (Moodle-sivujen selaushistoria), eivät piirrä sivua uudelleen.
 const SILENT_KEYS = ["pageCourses", "lastMoodle", "sync"];
+const SLOW_REDRAW_MS = 2000;
+let slowTimer = null;
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
   if (Object.keys(changes).every(key => SILENT_KEYS.includes(key))) return;
+  if (state.holdRedraw) return; // materiaaliluetteloiden haku kesken: piirretään kerran lopuksi
+  // Tallennus kesken: piirretään enintään 2 sekunnin välein, jotta kortit ja eteneminen päivittyvät
+  // mutta sivu ei nyi jokaisen tiedoston jälkeen (shared/syncbar.js: saveCourses)
+  if (state.slowRedraw) {
+    if (!slowTimer) slowTimer = setTimeout(() => { slowTimer = null; refresh(); }, SLOW_REDRAW_MS);
+    return;
+  }
   refresh();
 });
 

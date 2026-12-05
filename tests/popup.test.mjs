@@ -5,7 +5,9 @@ import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import { DEFAULT_SETTINGS, loadAll, saveSettings } from "../shared/store.js";
 import { backupObject, parseBackup, restoreChanges } from "../shared/backup.js";
-import { popupContext, renderPopup } from "../views/popupView.js";
+import { popupContext, renderPopup, moreDeadlinesText } from "../views/popupView.js";
+import { recentCitation } from "../shared/citation.js";
+import { eventTimeText } from "../shared/agenda.js";
 
 const now=new Date(2026,10,21,12).getTime();
 function fixture() {
@@ -13,6 +15,28 @@ function fixture() {
   const tab={id:1,url:"https://example.org/article",title:"Artikkeli"};
   return {data,tab,context:popupContext(data,tab),exists:{},permission:"granted",now,draft:{url:tab.url,title:tab.title,courseId:"c1",note:"",clip:false},busy:"",refreshing:false};
 }
+
+test("viitekortti korvaa määräajan molemmissa järjestyksissä ja säilyttää pysyvän tallennuksen",()=>{
+  const state=fixture();
+  const data=state.data;
+  data.publications={p:{title:"Ohje",authors:["Esimerkkilaitos"],date:"2025",publisher:"",url:"https://example.org",accessed:"2026-12-05"}};
+  data.savedTexts=[{id:"t",courseId:"c1",publicationId:"p",saved:now,path:"ohje.md"}];
+  data.recentCitationId="t";
+  for (const first of ["deadline","save"]) {
+    data.settings.popupFirst=first;
+    state.citationItem=recentCitation(data,now+299999);
+    const html=renderPopup(state);
+    assert.ok(html.includes("Kopioi lähdeluettelomerkintä") && !html.includes("Seuraava määräaika"));
+    assert.equal(html.indexOf('id="pp-save"') < html.indexOf('id="pp-next"'),first==="save");
+    assert.match(html,/course-saved=c1&amp;text=t/);
+    state.citationItem=recentCitation(data,now+300000);
+    assert.match(renderPopup(state),/Seuraava määräaika/);
+  }
+  const recovered=restoreChanges(parseBackup(JSON.stringify(backupObject(data,"test"))),data.settings);
+  assert.deepEqual(recovered.publications,data.publications);
+  assert.deepEqual(recovered.savedTexts,data.savedTexts);
+  assert.equal(recentCitation(recovered,now),null);
+});
 
 test("vanha asennus saa määräaika ensin -oletuksen; asetus säilyy tallennuksessa ja varmuuskopiossa",async()=>{
   let stored={settings:{onboarded:true,theme:"dark"}};
@@ -34,7 +58,7 @@ test("järjestys vaihtuu muuttamatta määräaika- ja tallennussisältöä",()=>
   state.data.settings.popupFirst="save";
   const second=renderPopup(state);
   assert.ok(second.indexOf('id="pp-save"')<second.indexOf('id="pp-next"'));
-  for(const text of ["Moodlen palautus","Oma raportti","Tallenna sivu"]) {
+  for(const text of ["Moodlen palautus","+1 muu määräaika 7 päivän sisällä","Tallenna sivu"]) {
     assert.ok(first.includes(text)); assert.ok(second.includes(text));
   }
   assert.ok(!first.includes("Tallenna sivun linkki")); // otsikko kattaa myös koko sivun tekstin
@@ -42,13 +66,14 @@ test("järjestys vaihtuu muuttamatta määräaika- ja tallennussisältöä",()=>
   assert.equal(renderPopup(state),first);
 });
 
-test("omat määräajat, koko päivän aika, palautetut ja avautumisajat",()=>{
+test("omat määräajat, kellonajaton määräaika, palautetut ja avautumisajat",()=>{
   const state=fixture();
   state.data.ownEntries[0].time="";
   state.data.ownEntries[0].date="2026-11-21";
   state.data.deadlines.items.push({id:2,moodleId:12,name:"Palautettu",time:now+1000,submitted:true},{id:3,name:"Avautuva tentti",time:now+2000,eventtype:"open"});
   const html=renderPopup(state);
-  assert.ok(html.includes("koko päivä"));
+  assert.ok(html.includes("päivän loppuun"));
+  assert.ok(!html.includes("koko päivä"));
   assert.ok(html.includes("calendar=2026-11-21"));
   assert.ok(html.includes('class="pp-event-title"'));
   assert.ok(!html.includes("Palautettu"));
@@ -61,7 +86,7 @@ test("vanhat määräajat ja oma merkintä säilyvät näkyvissä hakuvirheessä
   assert.ok(html.includes("Kirjaudu Moodleen"));
   assert.ok(html.includes("Viimeisin haku"));
   assert.ok(html.includes("Moodlen palautus"));
-  assert.ok(html.includes("Oma raportti"));
+  assert.ok(html.includes("+1 muu määräaika 7 päivän sisällä")); // oma merkintä mukana yhteenvedossa
 });
 
 test("Moodle-kurssi, PDF, samanniminen vieras palvelin ja selaimen oma sivu",()=>{
@@ -83,6 +108,47 @@ test("puuttuva kansiolupa ei piilota hakuvirhettä; PDF-tallennus estyy",()=>{
   assert.ok(html.includes("Anna tallennuslupa"));
   assert.ok(html.includes("Tarkistus jäi kesken"));
   assert.match(html,/data-action="save-tab" disabled/);
+});
+
+test("Moodle-tiedoston kohdekurssi näkyy ennen tallennusta; epävarman kurssin voi vaihtaa",()=>{
+  const state=fixture();
+  state.data.moodleMap={12:"c1",14:"c2"};
+  state.data.courses.push({id:"c2",moodleId:14,name:"Teollinen internet",status:"active",color:2},{id:"c3",name:"Ilman Moodlea",status:"active",color:3});
+  state.context={kind:"pdf",name:"Ohje.pdf",pdf:true};
+  // Kohdetta haetaan vielä: tallennus odottaa
+  let html=renderPopup(state);
+  assert.ok(html.includes("Tunnistetaan kurssia"));
+  assert.match(html,/data-action="save-tab" disabled/);
+  // Kurssin sisällöstä löytynyt tiedosto: kurssi tekstinä, ei valintaa
+  state.fileTarget={basis:"activity",courseId:"c2"};
+  html=renderPopup(state);
+  assert.ok(html.includes("Tallennetaan kurssille: <strong>Teollinen internet</strong>"));
+  assert.ok(!html.includes('id="pdf-course"'));
+  assert.doesNotMatch(html,/data-action="save-tab" disabled/);
+  // Viimeksi avatusta kurssista päätelty: valinta ja ohje; vain Moodle-kurssit kelpaavat
+  state.fileTarget={basis:"recent",courseId:"c1"};
+  html=renderPopup(state);
+  assert.ok(html.includes('id="pdf-course"'));
+  assert.ok(html.includes("päätelty viimeksi avaamastasi"));
+  assert.match(html,/<option value="c1" selected>UI-kurssi/);
+  assert.ok(!html.includes("Ilman Moodlea"));
+  assert.doesNotMatch(html,/data-action="save-tab" disabled/);
+  // Tunnistamaton: tallennus vasta, kun kurssi on valittu
+  state.fileTarget={basis:null,courseId:null};
+  html=renderPopup(state);
+  assert.ok(html.includes("Kurssia ei tunnistettu"));
+  assert.match(html,/data-action="save-tab" disabled/);
+});
+
+test("kurssin tallennuspainike kertoo videoista kuten Moodle-palkki",()=>{
+  const state=fixture();
+  state.data.moodleMap={12:"c1"};
+  state.data.courseContent[12]={tabs:["Alku"],sections:{Alku:{order:0,items:[
+    {cmid:20,kind:"file",icon:"video",name:"Tallenne"},{cmid:21,kind:"file",icon:"pdf",name:"Kalvot"},
+    {cmid:22,kind:"folder",name:"Videot",files:[{name:"Osa 1.mp4",subpath:""},{name:"Ohje.pdf",subpath:""}]}
+  ]}}};
+  state.context={kind:"course",course:state.data.courses[0]};
+  assert.ok(renderPopup(state).includes("Tallenna kurssin tiedostot koneelle (4, joista 2 videota)"));
 });
 
 test("HTML-merkinnät ja vaarallinen tehtäväosoite eivät päädy suoritettaviksi",()=>{
@@ -140,4 +206,50 @@ test("linkin muokkauksen kumoaminen säilyttää tallennetun tekstin metatiedot"
   await backend.undo(saved.undoToken);
   assert.equal(backend.data().bookmarks[0].note,"Ennen");
   assert.equal(backend.data().bookmarks[0].clipPath,"Omat tallennukset/sivu.md");
+});
+
+test("määräaikakortissa tehtävän nimi ensin ja kellonaika vain kerran",()=>{
+  const state=fixture();
+  const html=renderPopup(state);
+  const card=html.slice(html.indexOf('class="pp-nearest"'));
+  const nearest=card.slice(0,card.indexOf("</div>"));
+  assert.ok(nearest.indexOf("pp-event-title") < nearest.indexOf("pp-date"));
+  assert.equal((nearest.match(/klo \d/g) || []).length,1);
+  assert.match(nearest,/pp-relative[^>]*>[A-ZÄÖ]/);
+});
+
+test("yhteinen kellonaikateksti: klo, päivän loppuun, koko päivä",()=>{
+  const t=new Date(2026,11,8,9,5).getTime();
+  assert.equal(eventTimeText({allDay:false,time:t,type:"deadline"}),"klo 9.05");
+  assert.equal(eventTimeText({allDay:true,time:t,type:"deadline"}),"päivän loppuun");
+  assert.equal(eventTimeText({allDay:true,time:t,type:"other"}),"koko päivä");
+});
+
+test("kurssiton oma määräaika näkyy nimellä Ei liity kurssiin",()=>{
+  const state=fixture();
+  state.data.deadlines.items=[];
+  state.data.ownEntries[0].courseId="";
+  const html=renderPopup(state);
+  assert.ok(html.includes("Ei liity kurssiin"));
+  assert.ok(!html.includes("Oma merkintä"));
+});
+
+test("muut määräajat yhtenä rivinä: sama päivä nimeltä, muuten viikon määrä",()=>{
+  const day=new Date(2026,11,13,23,59).getTime();
+  const e=(title,time)=>({title,time});
+  assert.equal(moreDeadlinesText([]),"");
+  assert.equal(moreDeadlinesText([e("A",day)]),"");
+  assert.equal(moreDeadlinesText([e("PelaajaAPIn palautus",day),e("AnturiAPIn palautus",day),e("C",day+3*86400000)]),"Samana päivänä myös: AnturiAPIn palautus");
+  assert.equal(moreDeadlinesText([e("A",day),e("B",day-3600000),e("C",day)]),"Samana päivänä myös: B ja 1 muu");
+  assert.equal(moreDeadlinesText([e("A",day),e("B",day),e("C",day),e("D",day)]),"Samana päivänä myös: B ja 2 muuta");
+  assert.equal(moreDeadlinesText([e("A",day),e("B",day+86400000),e("C",day+6*86400000),e("D",day+8*86400000)]),"+2 muuta määräaikaa 7 päivän sisällä");
+  assert.equal(moreDeadlinesText([e("A",day),e("B",day+86400000)]),"+1 muu määräaika 7 päivän sisällä");
+  assert.equal(moreDeadlinesText([e("A",day),e("B",day+10*86400000)]),"");
+});
+
+test("popupissa ei ole erillistä Muut määräajat -korttia",()=>{
+  const html=renderPopup(fixture());
+  assert.ok(!html.includes("Muut määräajat"));
+  assert.ok(html.includes("pp-more"));
+  assert.ok(html.includes("calendar"));
 });

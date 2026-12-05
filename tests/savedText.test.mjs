@@ -19,7 +19,7 @@ const SELECTION = [
   "",
   "# Regressio: perusteet",
   "",
-  "Lähde: [example.org](https://example.org/sivu) · tallennettu 22.11.2026 klo 12.05 · valittu teksti",
+  "Lähde: [example.org](https://example.org/sivu) · viitattu 22.11.2026 klo 12.05 · valittu teksti",
   "",
   "---",
   "",

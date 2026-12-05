@@ -1,10 +1,11 @@
 // Popupin tapahtumat. HTML on views/popupView.js:ssä; data yhteisissä moduuleissa.
-import { loadAll } from "./shared/store.js";
-import { escapeHtml, existsMap, openPage, ask, grantFolderPermission, grantNote, refreshMoodle } from "./shared/ui.js";
+import { citationParts, recentCitation } from "./shared/citation.js";
+import { loadAll, save } from "./shared/store.js";
+import { escapeHtml, existsMap, openPage, ask, grantFolderPermission, grantNote, refreshMoodle, courseSaveNotice, watchVideoProgress } from "./shared/ui.js";
 import { cleanPageTitle } from "./shared/contents.js";
 import { popupContext, renderPopup } from "./views/popupView.js";
 import * as folder from "./shared/fsstore.js";
-import { createSaveClose } from "./shared/saveClose.js";
+import { createSaveClose, SAVE_CLOSE_DELAY } from "./shared/saveClose.js";
 
 const content = document.getElementById("content");
 const saveClose = createSaveClose(window);
@@ -21,6 +22,21 @@ let refreshing = false;
 let refreshError = "";
 let renderNumber = 0;
 let renderTimer;
+const openedAt = Date.now();
+let copiedItem = null;
+let citationError = "";
+let copying = false;
+let fileTarget = null;         // avoimen Moodle-tiedoston kohdekurssi { basis, courseId } (background.js: tabTarget)
+let fileTargetAsked = false;
+
+// Kohde haetaan kerran ikkunan avautuessa. Käyttäjän valinta säilyy taustapäivityksissä.
+async function loadFileTarget() {
+  if (fileTargetAsked || context?.kind !== "pdf") return;
+  fileTargetAsked = true;
+  try { fileTarget = await ask("tabTarget",{tabId:tab.id}); }
+  catch { fileTarget = {basis:null,courseId:null}; }
+  await render();
+}
 
 function prepareDraft() {
   if (context.kind !== "bookmark" || !data.courses.length) { draft = null; return; }
@@ -46,14 +62,26 @@ async function render() {
   const focusAction = content.contains(active) ? active.dataset.action : "";
   const selection = active?.tagName === "TEXTAREA" || (active?.tagName === "INPUT" && active.type === "text") ? [active.selectionStart,active.selectionEnd] : null;
   const scroll = content.scrollTop;
-  content.innerHTML = renderPopup({data,exists,tab,context,permission,now:Date.now(),draft,bookmarkResult,tabResult,permissionResult,editing,busy,refreshing,refreshError});
+  content.innerHTML = renderPopup({data, citationItem:copiedItem || recentCitation(data, openedAt), copied:Boolean(copiedItem), citationError, exists,tab,context,permission,now:Date.now(),draft,bookmarkResult,tabResult,permissionResult,editing,busy,refreshing,refreshError,fileTarget});
   content.scrollTop = scroll;
+  fitSelectedCourse();
   content.querySelectorAll("#bookmark-form input,#bookmark-form select,#bookmark-form textarea,#bookmark-form button").forEach(input=>{input.disabled=Boolean(busy);});
   if (focusId || focusAction) {
     const replacement = focusId ? document.getElementById(focusId) : [...content.querySelectorAll("[data-action]")].find(item=>item.dataset.action === focusAction);
     replacement?.focus({preventScroll:true});
     if (selection && replacement?.setSelectionRange) replacement.setSelectionRange(...selection);
   }
+}
+
+// Valitun kurssin koko nimi näytetään listan alla vain, kun se ei mahdu valintalistaan (pitkä nimi katkeaa).
+function fitSelectedCourse() {
+  const select=document.getElementById("bm-course"), line=document.getElementById("bm-selected");
+  if(!select?.selectedOptions || !line || typeof getComputedStyle !== "function") return;
+  const style=getComputedStyle(select);
+  const measure=document.createElement("canvas").getContext("2d");
+  measure.font=`${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+  const room=select.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight);
+  line.hidden=measure.measureText(select.selectedOptions[0]?.text || "").width <= room;
 }
 
 // Taustapäivitys säilyttää luonnoksen, avoimet lisävalinnat ja kohdistuksen.
@@ -94,7 +122,7 @@ async function saveBookmark() {
   await render();
   try {
     let clip=null;
-    if (wantedClip) { const page=await grabPage(); clip={title:page.title,selection:false,markdown:page.markdown}; }
+    if (wantedClip) { const page=await grabPage(); clip={title:page.title,meta:page.meta || null,selection:false,markdown:page.markdown}; }
     const saved=await ask("addBookmark",{...fields,clip});
     bookmarkResult={ok:true,text:saved.updated ? "Linkin tiedot päivitetty" : "Tallennettu kurssin linkkeihin",course:saved.course,courseId:fields.courseId,title:fields.title,note:fields.note,undoToken:saved.undoToken,clipSaved:Boolean(saved.clip && !saved.clip.error),warning:saved.clip?.error || ""};
     if (bookmarkResult.clipSaved) bookmarkResult.text="Linkki ja koko sivun teksti tallennettu";
@@ -110,20 +138,17 @@ async function saveFiles() {
   saveClose.cancel();
   const target=context;
   busy="files"; tabResult=null; await render();
+  // Pitkä video: painikkeeseen "IOT.mp4 · 84 Mt ladattu" sekunnin välein
+  const stop=watchVideoProgress(target.kind === "course" ? target.course.moodleId : null,()=>content.querySelector('[data-action="save-course"],[data-action="save-tab"]'));
   try {
     if (target.kind === "course") {
-      const saved=await ask("saveCourseFiles",{moodleId:target.course.moodleId});
-      const failed=saved.failed || [];
-      const fresh=await loadAll();
-      const waiting=Object.values(fresh.downloads).filter(item=>Number(item.moodleId) === Number(target.course.moodleId) && item.state === "pending").length;
-      const summary=failed.length || waiting ? "Kaikkia tiedostoja ei saatu tallennettua." : `Tallennettiin ${saved.done} ${saved.done === 1 ? "tiedosto" : "tiedostoa"}.`;
-      tabResult={kind:failed.length ? "error" : waiting ? "info" : "ok",text:`${summary}${waiting ? ` ${waiting} tallennusta odottaa lupaa opintokansioon.` : ""}${failed.length ? ` ${failed.length} tallennusta epäonnistui: ${failed.map(item=>item.name).join(", ")}. Yritä uudelleen.` : ""}`};
+      tabResult=courseSaveNotice(await ask("saveCourseFiles",{moodleId:target.course.moodleId}));
     } else {
-      const saved=await ask("saveFromTab",{tabId:tab.id});
+      const saved=await ask("saveFromTab",{tabId:tab.id,courseId:fileTarget?.courseId || null});
       tabResult={kind:saved.pending ? "info" : "ok",text:saved.already ? "Tiedosto on jo tallessa." : saved.pending ? "Tallennus odottaa lupaa opintokansioon." : `Tallennettu: ${saved.path}`};
     }
   } catch(error) { tabResult={kind:"error",text:error.message}; }
-  finally { busy=""; await render(); }
+  finally { stop(); busy=""; await render(); }
   if (tabResult?.kind === "ok") saveClose.start();
 }
 
@@ -146,6 +171,12 @@ content.addEventListener("input",event=>{
 });
 content.addEventListener("change",event=>{
   saveClose.cancel();
+  if(event.target.id === "pdf-course") {
+    fileTarget={...fileTarget,courseId:event.target.value || null};
+    tabResult=null;
+    render().catch(showLoadError);
+    return;
+  }
   if(["bm-course","bm-clip"].includes(event.target.id)) {
     draft[event.target.name]=event.target.type === "checkbox" ? event.target.checked : event.target.value;
     bookmarkResult=null;
@@ -168,6 +199,29 @@ content.addEventListener("click",async event=>{
     if(target.dataset.go) {await go(target.dataset.go); return;}
     if(target.hasAttribute("data-external")) {await chrome.tabs.create({url:target.href}); window.close(); return;}
     switch(target.dataset.action) {
+      case "copy-reference": {
+        const item = recentCitation(data, openedAt);
+        if (!item || item.id !== target.dataset.id || copying || copiedItem) break;
+        copying = true;
+        citationError = "";
+        try {
+          await navigator.clipboard.writeText(citationParts(data.publications[item.publicationId]).entry);
+          copiedItem = item;
+          await render();
+          // Ilman yhteistä lukkoa: taustan tiedostokirjoitukset voivat varata sen sekunneiksi tallennuksen jälkeen,
+          // ja suljettu popup jättäisi kuittauksen tekemättä. Oma avain ei kilpaile minkään muun tallennuksen kanssa.
+          await save({citationCopiedId:item.id});
+          // Popup sulkeutuu kuittauksen jälkeen kuten linkin tallennuksessa: Windowsissa se jäisi muuten auki,
+          // kun käyttäjä siirtyy liittämään Wordiin. Popupin käyttö peruu sulkemisen, ja määräaikakortti palaa.
+          saveClose.start();
+          setTimeout(()=>{ copiedItem=null; scheduleRender(); }, SAVE_CLOSE_DELAY);
+        } catch {
+          copiedItem=null;
+          citationError="Kopiointi ei onnistunut. Yritä uudelleen.";
+          await render();
+        } finally { copying=false; }
+        break;
+      }
       case "retry": await render(); break;
       case "onboarding": await chrome.tabs.create({url:chrome.runtime.getURL("onboarding.html")}); window.close(); break;
       case "refresh": await refresh(true); break;
@@ -199,7 +253,7 @@ content.addEventListener("click",async event=>{
         busy="print"; target.disabled=true;
         try {
           const page=await grabPage();
-          await chrome.storage.session.set({printClip:{title:draft.title || page.title,url:page.url,html:page.html,selection:false,time:Date.now()}});
+          await chrome.storage.session.set({printClip:{title:draft.title || page.title,meta:page.meta || null,url:page.url,html:page.html,selection:false,time:Date.now()}});
           await chrome.tabs.create({url:chrome.runtime.getURL("print.html")}); window.close();
         } catch(error) {bookmarkResult={ok:false,text:error.message};}
         finally {busy=""; await render();}
@@ -209,10 +263,11 @@ content.addEventListener("click",async event=>{
   } catch(error) {permissionResult={kind:"error",text:error.message}; render().catch(showLoadError);}
 });
 document.querySelectorAll("[data-page]").forEach(button=>button.addEventListener("click",()=>go(button.dataset.page).catch(showLoadError)));
-chrome.storage.onChanged.addListener((changes,area)=>{if(area === "local" && ["settings","ownEntries","deadlines","courses","downloads","bookmarks","courseContent"].some(key=>changes[key])) scheduleRender();});
+chrome.storage.onChanged.addListener((changes,area)=>{if(area === "local" && ["settings","ownEntries","deadlines","courses","downloads","bookmarks","courseContent","savedTexts","publications","recentCitationId","citationCopiedId"].some(key=>changes[key])) scheduleRender();});
 
 (async()=>{
   [tab]=await chrome.tabs.query({active:true,currentWindow:true});
   await render();
+  await loadFileTarget();
   if(data?.settings.onboarded) await refresh();
 })().catch(showLoadError);

@@ -12,7 +12,7 @@
 //   2. toMarkdown()   sisältö Markdowniksi; sama läpikäynti tekee myös siistin HTML:n tulostusversiota varten
 //      (vain sallitut elementit ja attribuutit, ei skriptejä eikä tyylejä)
 //
-// Palauttaa { title, url, selection, markdown, html, chars } tai { error }.
+// Palauttaa { title, meta, url, selection, markdown, html, chars } tai { error }. meta = lähdetiedot (shared/source.js).
 
 (() => {
   const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "SVG", "CANVAS", "IFRAME", "OBJECT", "EMBED",
@@ -81,6 +81,46 @@
     const og = document.querySelector("meta[property='og:title']");
     const h1 = document.querySelector("h1");
     return ((og && og.content) || (h1 && text(h1)) || document.title || "").replace(/\s+/g, " ").trim();
+  }
+
+  // Lähdetiedot sivun metatiedoista (shared/source.js siistii ne). Ensin rakenteinen data (JSON-LD, uutissivut),
+  // sitten meta-kentät (Open Graph, artikkeli-, tieteelliset ja yleiset kentät). Ei arvata tekstistä.
+  function pageMeta() {
+    const meta = (...names) => {
+      for (const name of names) {
+        const el = document.querySelector(`meta[name='${name}' i], meta[property='${name}' i]`);
+        if (el && el.content && el.content.trim()) return el.content.trim();
+      }
+      return "";
+    };
+    const metaAll = name => Array.from(document.querySelectorAll(`meta[name='${name}' i], meta[property='${name}' i]`)).map(el => el.content || "");
+    const names = value => (Array.isArray(value) ? value : [value]).map(v => typeof v === "string" ? v : v && v.name).filter(v => typeof v === "string");
+    let ld = null;
+    const ARTICLE = /Article|BlogPosting|Report|ScholarlyArticle|WebPage/;
+    for (const script of document.querySelectorAll("script[type='application/ld+json']")) {
+      try {
+        const data = JSON.parse(script.textContent);
+        const items = (Array.isArray(data) ? data : [data]).flatMap(d => d && d["@graph"] ? d["@graph"] : [d]);
+        const found = items.find(d => d && ARTICLE.test(String(d["@type"] || "")) && (d.author || d.datePublished)) ;
+        if (found) { ld = found; if (/Article|Posting/.test(String(found["@type"]))) break; }
+      } catch (e) { /* virheellinen JSON-LD ohitetaan */ }
+    }
+    const h1 = document.querySelector("h1");
+    const creators = ld?.author ? [].concat(ld.author) : [];
+    const citationAuthors = creators.map(person => person?.familyName ? [person.familyName,person.givenName].filter(Boolean).join(", ") : (person?.name || person)).filter(name=>typeof name === "string");
+    const ldAuthors = ld ? names(ld.author) : [];
+    return {
+      title: meta("og:title") || document.title || "",
+      h1: h1 ? text(h1) : "",
+      citationAuthors,
+      referenceType: ld?.["@type"] || "",
+      modified: ld?.dateModified || meta("article:modified_time","dcterms.modified"),
+      doi: meta("citation_doi"),
+      site: meta("og:site_name", "application-name"),
+      publisher: (ld && names(ld.publisher)[0]) || meta("citation_publisher", "DC.publisher", "dc.publisher"),
+      authors: ldAuthors.length ? ldAuthors : [...metaAll("citation_author"), ...metaAll("author"), ...metaAll("article:author"), ...metaAll("parsely-author"), ...metaAll("DC.creator")].filter(Boolean),
+      published: (ld && (ld.datePublished || ld.dateCreated)) || meta("article:published_time", "citation_publication_date", "citation_date", "DC.date.issued", "DC.date", "dcterms.date", "date", "pubdate", "publish-date")
+    };
   }
 
   // ---------- 2. Muunnos ----------
@@ -240,7 +280,7 @@
     const { markdown, html } = toMarkdown(found);
     const chars = markdown.replace(/\s+/g, "").length;
     if (chars < 20) return { error: "Sivulta ei löytynyt tallennettavaa tekstiä. Maalaa haluamasi kohta ja yritä uudelleen." };
-    return { title: pageTitle(), url: location.href, selection: found.selection, markdown: markdown.slice(0, 500000), html: html.slice(0, 1500000), chars };
+    return { title: pageTitle(), meta: pageMeta(), url: location.href, selection: found.selection, markdown: markdown.slice(0, 500000), html: html.slice(0, 1500000), chars };
   } catch (error) {
     return { error: `Tekstin poiminta epäonnistui: ${error.message}` };
   }

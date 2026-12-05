@@ -6,7 +6,9 @@
 // Muutokset tallentuvat heti (ei Tallenna-painiketta). Tekstikenttä tallentuu, kun kentästä poistutaan.
 
 import { updateData, withLock, loadAll, save, saveSettings, newId, DEFAULT_SETTINGS, MOODLE_URL } from "../shared/store.js";
-import { escapeHtml, grantFolderPermission, grantNote, choice, ORGANIZE_LABELS, obsidianUrl } from "../shared/ui.js";
+import { escapeHtml, grantFolderPermission, grantNote, choice, ORGANIZE_LABELS, obsidianUrl, ask } from "../shared/ui.js";
+import { semesterFor } from "../shared/rules.js";
+import { thesisCourse, addThesis, thesisContent, removeQuestion, removeThesis } from "../shared/thesis.js";
 import { icon } from "../shared/icons.js";
 import * as folder from "../shared/fsstore.js";
 import { BACKUP_PATH, BACKUP_OLD_PATH } from "../shared/backup.js";
@@ -21,7 +23,6 @@ let editor = null;          // oman värimaailman muokkain auki: { id | null, na
 let openFold = null; // Säilytä avoin kansio, kun asetusten muutos piirtää sivun uudelleen.
 let vaultFolder = { name: "", present: null, error: "" };
 let preparingObsidian = false;
-let guideOpen = false;       // Obsidian-ohje auki (heti holvin valmistelun jälkeen)
 
 // ---------- rakennuspalat ----------
 
@@ -155,19 +156,19 @@ function obsidianSummary(s) {
   if (!o.vault) return "Käyttöönotto kesken";
   if (o.prefix || o.path) return `Aiempi holvikytkentä · ${o.vault}`;
   if (vaultFolder.present === false) return "Holvi puuttuu · valmistele uudelleen";
-  return `Holvi valmisteltu · ${o.vault}`;
+  return `Kansio valmisteltu · ${o.vault}`;
 }
 
-const OBS_BUTTONS_DESC = "Näyttää Avaa Obsidianissa -painikkeet kurssisivulla ja tallennetuissa teksteissä. Pois kytkeminen piilottaa ne; holvi ja tiedostot säilyvät.";
+const OBS_SUPPORT_DESC = "Näyttää Obsidian-painikkeet Kurssikaverissa. Pois kytkeminen ei poista tiedostoja.";
 
-function obsidianSettings(s) {
+function obsidianSettings(s, hasIndex) {
   const o = s.obsidian;
   if (s.storage !== "folder") return row("Obsidian tarvitsee oman opintokansion",
-    "Latauskansiotilassa Kurssikaveri ei voi valmistella holvia. Voit silti lukea tallennettuja Markdown-tiedostoja muilla ohjelmilla.", "");
+    "Latauskansiotilassa Kurssikaveri ei voi valmistella holvia. Voit silti avata Kurssikaverin kansion Latauksissa Obsidianissa itse (Open folder as vault) ja lukea tiedostoja, mutta Obsidian-painikkeet eivät toimi.", "");
   if (o.vault && (o.prefix || o.path)) {
     return row("Aiempi holvikytkentä", `Holvi ${escapeHtml(o.vault)}. Aiemmin määritetty kytkentä säilyy toimivana; opintokansiota ei siirretä eikä sen sisälle luoda toista holvia.`, "")
       + (o.enabled
-        ? row("Avaa Obsidianissa -painikkeet", OBS_BUTTONS_DESC, toggle("obs-enabled", true), "obs-enabled")
+        ? row("Obsidian-tuki", OBS_SUPPORT_DESC, toggle("obs-enabled", true), "obs-enabled")
         : row("Obsidian ei ole käytössä", "", `<button class="btn2 primary" type="button" data-action="obs-setup">Ota Obsidian käyttöön</button>`));
   }
   const configured = Boolean(o.vault) && !o.prefix && !o.path;
@@ -176,32 +177,21 @@ function obsidianSettings(s) {
   const folderName = s.folderName || vaultFolder.name || "Opintokansio";
   let html;
   if (ready) {
-    // Valmis holvi: kansio ja kokeilupainike samalla rivillä. Kansion nimi näkyy jo kansiolaatikossa.
+    const openIndex = hasIndex ? `<a class="btn2" href="${escapeHtml(obsidianUrl(s, "Opinnot.md"))}">Avaa Opinnot Obsidianissa</a>` : "";
     html = `<div class="srow srow-wide">
-      <div><span class="rt">Opintokansio on Obsidian-holvi</span>
-        <div class="rd">Kurssit ja tallennetut tekstit pysyvät samoissa kansioissa. Holvin nimi on kansion nimi.</div></div>
-      <div class="rc obs-ready">${folderBox(folderName, "Opintokansio")}
-        <a class="btn2" href="${escapeHtml(obsidianUrl(s, "Opinnot.md"))}">Kokeile: avaa Opinnot.md</a></div>
+      ${obsidianInstructions(o.vault, openIndex)}
     </div>`;
   } else {
     html = `<div class="srow srow-wide">
-      <div><span class="rt">${escapeHtml(obsidianSummary(s))}</span>
-        <div class="rd">Nykyinen opintokansiosi toimii Obsidian-holvin juurena. Kurssit ja tallennetut tekstit pysyvät samoissa kansioissa.</div></div>
+      <div><div class="rd">Obsidian on ilmainen muistiinpanosovellus. Kun avaat opintokansiosi siinä, kurssien materiaalit, linkit ja tallentamasi tekstit ovat samassa paikassa omien muistiinpanojesi kanssa.</div></div>
       ${folderBox(folderName, "Opintokansio")}
       <div class="rc"><button class="btn2 primary" type="button" data-action="obs-setup" ${preparingObsidian ? "disabled" : ""}>${preparingObsidian ? "Valmistellaan holvia…" : action}</button></div>
-      <div class="rd">Valmistelee nykyisen kansion holviksi ja määrittää avauspainikkeet. Obsidian-sovellus täytyy olla asennettuna tietokoneelle.</div>
+      <div class="rd">Kansiota ei siirretä, vaan siihen lisätään Obsidianin asetuskansio. Tarvitset Obsidian-sovelluksen: <a href="https://obsidian.md/download" target="_blank" rel="noopener">obsidian.md/download</a>.</div>
     </div>`;
   }
   if (vaultFolder.error) html += `<div class="notice error" role="alert">Holvia ei voitu tarkistaa: ${escapeHtml(vaultFolder.error)}</div>`;
-  if (o.enabled && configured) {
-    // Kertaluonteinen ohje avattavana; auki heti valmistelun jälkeen, kun se on seuraava vaihe.
-    html += `<details class="srow srow-wide obs-guide"${guideOpen ? " open" : ""}><summary class="rt">Ohje: avaa kansio Obsidianissa</summary>
-      ${obsidianInstructions(o.vault, { compact: true })}
-      <p class="rd">Vinkki: PowerPointit ja Excelit saa näkyviin Obsidianin tiedostolistaan Obsidianin asetuksesta <i>Files and links › Detect all file extensions</i>.</p>
-    </details>`;
-  }
   if (o.enabled) {
-    html += row("Avaa Obsidianissa -painikkeet", OBS_BUTTONS_DESC, toggle("obs-enabled", true), "obs-enabled");
+    html += row("Obsidian-tuki", OBS_SUPPORT_DESC, toggle("obs-enabled", true), "obs-enabled");
     if (configured) html += row("Näytä videot upotettuina", "Kurssille tallennetut YouTube-videot näkyvät Kurssin tiedot.md:ssä soittimena.", toggle("obs-embed", o.embedVideos), "obs-embed");
   }
   return html;
@@ -219,12 +209,11 @@ async function setupObsidian(ctx) {
       await save({ settings: { ...settings, obsidian } });
       vaultFolder = { name: obsidian.vault, present: obsidian.prefix || obsidian.path ? null : true, error: "" };
       permission = "granted";
-      guideOpen = true;
     });
     await ctx.refresh();
     ctx.showMessage("ok", ctx.data.settings.obsidian.prefix || ctx.data.settings.obsidian.path
       ? "Aiemman holvin Obsidian-painikkeet otettu käyttöön. Tallennuspaikka säilyi ennallaan."
-      : "Holvi on valmisteltu. Avaa nykyinen opintokansiosi vielä Obsidianissa alla olevan ohjeen mukaan.");
+      : "Opintokansio valmisteltu. Avaa seuraavaksi Obsidianin kansiovalinta.");
   } finally {
     preparingObsidian = false;
     ctx.render();
@@ -283,12 +272,16 @@ export function render(ctx) {
     <div class="srow srow-wide"><div><span class="rt">Värimaailma</span>
       <div class="rd">Sama värimaailma näkyy myös Moodlen Kurssikaveri-palkissa.</div></div>
       <div class="rc">${skinChoice(s)}</div></div>
+    ${row("Kurssien näkymä", "",
+      choice("set-courses-layout", [["cards", "Kortit"], ["list", "Lista"]], ctx.data.viewPrefs?.coursesLayout === "list" ? "list" : "cards", "Kurssien näkymä"))}
+    ${row("Opinnäytetyö kursseissa", "Lisää kursseihin oman kurssin opinnäytetyölle. Se saa kansion opintokansioon kuten muutkin kurssit. Kun vivun kääntää pois, kurssi poistuu Kurssikaverista, mutta kansio ja tiedostot jäävät koneellesi.",
+      toggle("set-thesis", Boolean(thesisCourse(ctx.data.courses))), "set-thesis")}
     ${row("Näytä pikkukalenteri Tänään-sivulla", "Kuukauden kalenteri määräaikojen vieressä. Määräaikojen päivät on merkitty, ja kalenteria painamalla avautuu Kalenteri-sivu.",
       toggle("set-home-calendar", s.showHomeCalendar), "set-home-calendar")}
     ${row("Näytä ponnahdusikkunassa ensin", "Kumpi näkyy ponnahdusikkunassa ylempänä. Molemmat näkyvät, kun ne ovat käytettävissä.",
       choice("set-popup-first", [["deadline", "Määräaika"], ["save", "Tallennus"]], s.popupFirst === "save" ? "save" : "deadline", "Ponnahdusikkunan ensimmäinen osio"))}`;
 
-  const obsidian = obsidianSettings(s);
+  const obsidian = obsidianSettings(s, Boolean(ctx.data.contentsMeta?._index));
 
   const tiedot = `
     ${row("Missä tiedot ovat", inFolder
@@ -327,9 +320,44 @@ export function render(ctx) {
 
 async function change(ctx, changes) {
   await saveSettings(changes);
+  flashSaved(ctx);
+}
+
+function flashSaved(ctx) {
   savedFlash = true;
   clearTimeout(flashTimer);
   flashTimer = setTimeout(() => { savedFlash = false; if (ctx.state.view === "settings") ctx.render(); }, 2000);
+}
+
+// Opinnäytetyö-vipu (shared/thesis.js). Kurssi poistetaan kysymättä, jos sillä ei ole omaa sisältöä.
+async function toggleThesis(ctx, input) {
+  if (input.checked) {
+    let added = null;
+    const id = newId();
+    await updateData("courses", ({ courses }) => {
+      const next = addThesis(courses, id, semesterFor());
+      if (!next) return null;
+      added = thesisCourse(next);
+      return { courses: next };
+    });
+    if (added) {
+      try { await ask("createCourseFiles", { courseIds: [added.id] }); } catch (e) { /* kansio syntyy viimeistään ensimmäisen tiedoston mukana */ }
+    }
+    flashSaved(ctx);
+    ctx.showMessage("ok", "Opinnäytetyö lisättiin kursseihin. Löydät sen Kurssit-sivulta.");
+    return;
+  }
+  const data = await loadAll();
+  const course = thesisCourse(data.courses);
+  if (!course) return;
+  const question = removeQuestion(thesisContent(data, course));
+  if (question && !confirm(question)) { input.checked = true; return; }
+  await updateData(["courses", "moodleMap", "bookmarks", "savedTexts"], current => {
+    const thesis = thesisCourse(current.courses);
+    return thesis ? removeThesis(current, thesis) : null;
+  });
+  flashSaved(ctx);
+  ctx.showMessage("ok", "Opinnäytetyö poistettiin kursseista. Kansio ja tiedostot jäivät koneellesi.");
 }
 
 function clearData() {
@@ -348,11 +376,6 @@ function clearData() {
 }
 
 export function bind(root, ctx) {
-  // Obsidian-ohjeen auki/kiinni-tila säilyy, kun asetusten muutos piirtää sivun uudelleen
-  // (toggle-tapahtuma ei kupli, joten se otetaan kiinni sieppausvaiheessa)
-  root.addEventListener("toggle", event => {
-    if (event.target.classList?.contains("obs-guide")) guideOpen = event.target.open;
-  }, true);
   // Luvan tila haetaan erikseen (asynkroninen), ja näkymä piirretään uudelleen, jos se muuttui
   if (!editor && ctx.data.settings.storage === "folder") {
     (async () => {
@@ -388,6 +411,11 @@ export function bind(root, ctx) {
         case "set-buttons": await change(ctx, { moodleButtons: t.checked }); break;
         case "set-organize": await change(ctx, { organizeBy: t.value }); break;
         case "set-home-calendar": await change(ctx, { showHomeCalendar: checked }); break;
+        case "set-courses-layout":
+          await updateData("viewPrefs", ({ viewPrefs }) => ({ viewPrefs: { ...viewPrefs, coursesLayout: value === "list" ? "list" : "cards" } }));
+          flashSaved(ctx);
+          break;
+        case "set-thesis": await toggleThesis(ctx, t); break;
         case "set-popup-first": await change(ctx, { popupFirst: value === "save" ? "save" : "deadline" }); break;
         case "set-theme": await change(ctx, { theme: t.value }); break;
         case "set-skin": await change(ctx, s => ({ skin: getSkin({ ...s, skin: value }).id })); break;
@@ -429,9 +457,10 @@ export function bind(root, ctx) {
         }
         case "onboarding": chrome.tabs.create({ url: chrome.runtime.getURL("onboarding.html") }); break;
         case "defaults": {
-          await updateData("settings", ({ settings: s }) => ({
+          await updateData(["settings", "viewPrefs"], ({ settings: s, viewPrefs }) => ({
             settings: { ...DEFAULT_SETTINGS, onboarded: true, storage: s.storage, folderName: s.folderName,
-              rootFolder: s.rootFolder, obsidian: s.obsidian, backupId: s.backupId, customSkins: customSkins(s) }
+              rootFolder: s.rootFolder, obsidian: s.obsidian, backupId: s.backupId, customSkins: customSkins(s) },
+            viewPrefs: { ...viewPrefs, coursesLayout: "cards" }
           }));
           ctx.showMessage("ok", "Oletusasetukset palautettu. Tallennuspaikka ja Obsidian-holvi säilyivät.");
           break;

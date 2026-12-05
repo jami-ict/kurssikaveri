@@ -50,10 +50,25 @@ export const DEFAULT_SETTINGS = {
   obsidian: { enabled: false, vault: "", prefix: "", path: "", embedVideos: false } // opintokansio = holvin juuri; prefix/path luetaan vain vanhojen kytkentöjen yhteensopivuutta varten
 };
 
-const KEYS = ["settings", "courses", "moodleMap", "downloads", "courseContent", "contentsMeta", "pending", "pageCourses", "lastMoodle", "deadlines", "courseDiscovery", "sync", "ownEntries", "calendarPrefs", "viewPrefs", "bookmarks", "savedTexts"];
+const KEYS = ["settings", "courses", "moodleMap", "downloads", "courseContent", "contentsMeta", "pending", "pageCourses", "lastMoodle", "deadlines", "courseDiscovery", "sync", "ownEntries", "calendarPrefs", "viewPrefs", "bookmarks", "savedTexts", "publications", "recentCitationId", "citationCopiedId"];
 
 export function loadAll() {
   return loadData(KEYS);
+}
+
+// Vanhassa materiaaliluettelossa MP4-tiedosto saattoi olla videolinkkinä kuvakkeensa vuoksi.
+function normalizeCourseContent(content) {
+  for (const course of Object.values(content)) {
+    for (const section of Object.values(course.sections || {})) {
+      for (const item of section.items || []) {
+        if (item.modtype === "resource" && item.kind === "video") {
+          item.kind = "file";
+          delete item.service;
+        }
+      }
+    }
+  }
+  return content;
 }
 
 async function loadData(keys) {
@@ -64,7 +79,7 @@ async function loadData(keys) {
     courses: data.courses || [],
     moodleMap: data.moodleMap || {},
     downloads: data.downloads || {},
-    courseContent: data.courseContent || {},
+    courseContent: normalizeCourseContent(data.courseContent || {}),
     contentsMeta: data.contentsMeta || {},
     pending: data.pending || [],
     pageCourses: data.pageCourses || {},
@@ -76,6 +91,9 @@ async function loadData(keys) {
     calendarPrefs: { hidden: [], lastCourse: null, ...(data.calendarPrefs || {}) },
     viewPrefs: { coursesLayout: "cards", ...(data.viewPrefs || {}) },
     bookmarks: data.bookmarks || [],
+    publications: data.publications || {},
+    recentCitationId: data.recentCitationId || "",
+    citationCopiedId: data.citationCopiedId || "",
     savedTexts: data.savedTexts || []
   };
 }

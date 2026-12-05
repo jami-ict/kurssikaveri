@@ -4,7 +4,7 @@ import * as folder from "./fsstore.js";
 import { moodleBase } from "./store.js";
 import { isImportedCourse } from "./moodle.js";
 import { isPresent, existsMap } from "./status.js";
-import { savedMessage, saveCourseText } from "./barState.js";
+import { courseSaveSummary, saveCourseText, videoProgressText } from "./barState.js";
 
 export { isPresent, existsMap };
 
@@ -25,7 +25,7 @@ export function courseImportNotice(data) {
   return `Moodlesta löytyi ${missing.length} tuomatonta kurssia.`;
 }
 
-export const ORGANIZE_LABELS = { topic: "Moodlen välilehdet", type: "Tiedostotyyppi" };
+export const ORGANIZE_LABELS = { topic: "Kuten Moodlessa", type: "Materiaalin mukaan" };
 
 export function choice(name, options, value, label) {
   return `<div class="seg3" role="radiogroup" aria-label="${label}">${options.map(([key, text]) => `
@@ -105,19 +105,37 @@ export function refreshMoodle(options = {}) {
 // Kesken olevat tallennukset muistetaan, jotta painike näkyy "Tallennetaan…"-tilassa.
 export const savingCourses = new Set();
 
+export function courseSaveNotice(result) {
+  const summary = courseSaveSummary(result);
+  if (!result.failed.length) return summary;
+  const failures = result.failed.map(f => `${f.name} (${f.where}): ${f.reason}`).join("; ");
+  return { ...summary, text: `${summary.text} ${failures}` };
+}
+
 export async function saveCourseFiles(moodleId, onChange = () => {}) {
   savingCourses.add(Number(moodleId));
   onChange();
+  const stop = watchVideoProgress(moodleId, () => document.querySelector(`[data-action="save-course"][data-moodle="${Number(moodleId)}"]`));
   try {
     const result = await ask("saveCourseFiles", { moodleId });
-    if (result.failed.length) {
-      const list = result.failed.map(f => `${f.name} (${f.where}): ${f.reason}`).join("; ");
-      return { kind: "error", text: `Tallennettiin ${result.done}/${result.total} tiedostoa. Jäi tallentamatta: ${list}.` };
-    }
-    return { kind: "ok", text: savedMessage(result.done, result.total) };
+    return { ...result, ...courseSaveNotice(result) };
   } finally {
+    stop();
     savingCourses.delete(Number(moodleId));
   }
+}
+
+// Pitkän videolatauksen eteneminen tallennuspainikkeen tekstiin sekunnin välein (background.js: videoProgress).
+// Painike haetaan joka kerta uudelleen, koska sivu voi piirtyä välillä. moodleId = null: mikä tahansa lataus.
+// Palauttaa funktion, joka lopettaa seurannan.
+export function watchVideoProgress(moodleId, findButton) {
+  const timer = setInterval(async () => {
+    let loads = [];
+    try { loads = await ask("videoProgress", { moodleId }); } catch (error) { return; }
+    const button = findButton();
+    if (button && loads.length) button.textContent = videoProgressText(loads[0]);
+  }, 1000);
+  return () => clearInterval(timer);
 }
 
 // Painikkeen teksti: "Tallenna kurssin puuttuvat tiedostot (3)" (sama kuin Moodle-palkissa, shared/barState.js)

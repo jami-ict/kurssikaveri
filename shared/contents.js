@@ -3,6 +3,7 @@
 
 import { courseProperties, COURSE_PAGE_PROPERTY } from "./rules.js";
 import { dateKey } from "./agenda.js";
+import { meetingRooms } from "./courseOverview.js";
 
 // Sisällön lajit.
 //   icon  = ikoni Kurssikaverin sivuilla (shared/icons.js)
@@ -21,23 +22,18 @@ export const KINDS = {
 // Lajit, jotka näytetään kirjaston Linkit-osiossa
 export const LINK_KINDS = ["link", "video", "tool"];
 
-// Moodle-aktiviteetin tyypistä (modtype) ja kuvakkeesta laji.
-export function kindOf(modtype, icon, name) {
-  switch (modtype) {
-    case "url": return "link";
-    case "resource": return icon === "video" || icon === "mpeg" ? "video" : "file";
-    case "lti": return /\d{1,2}:\d{2}/.test(name || "") ? "video" : "tool";
-    case "folder": return "folder";
-    case "page": case "book": return "page";
-    case "assign": return "assignment";
-    case "video": return "video"; // tekstilohkoon upotettu video (content.js)
-    default: return "activity";
-  }
-}
-
 // Tallennettavan tiedoston tunniste: tiedostoaktiviteetti "107367", kansion tiedosto "85233:alikansio/kuva.png"
 export function fileKey(cmid, subpath = "", name = "") {
   return name ? `${cmid}:${subpath}${name}` : String(cmid);
+}
+
+// Tallennettavan kohteen tiedostoavain: tiedostoaktiviteetti tai Moodleen ladattu upotettu video
+// (coursePage.js antaa sille fileKey-kentän). Muut kohteet (linkit, YouTube-videot) eivät ole tiedostoja: null.
+// Kansioiden tiedostoilla on omat avaimensa (fileKey(cmid, subpath, name)).
+export function itemFileKey(item) {
+  if (item.kind === "file") return fileKey(item.cmid);
+  if (item.kind === "video" && item.fileKey) return item.fileKey;
+  return null;
 }
 
 // Kaikki kerätyt kohteet litteänä listana: [{ ...kohde, moodleId, section, sectionOrder }]
@@ -140,6 +136,7 @@ function savedFile(value) {
 //   bookmarks = käyttäjän kurssille tallentamat nettisivut: [{ url, title, note, created }]
 //   options   = { embedVideos, savedTexts } – embedVideos: YouTube-videot upotetaan (Obsidian näyttää videon muistiinpanossa);
 //               savedTexts: hiiren oikealla tallennettujen tekstien linkit (store.js)
+
 export function contentsMarkdown(course, content, saved, moodleUrl, now = Date.now(), bookmarks = [], options = {}) {
   const today = dateKey(now); // paikallinen päivä (UTC-päivä olisi Suomessa klo 0–2 edellinen päivä)
   const collected = sortedSections(content).map(([name]) => name);
@@ -162,7 +159,7 @@ export function contentsMarkdown(course, content, saved, moodleUrl, now = Date.n
   ].filter(line => line !== null);
 
   if (missing.length > 0) {
-    lines.push(`*Osa kurssista puuttuu vielä (${missing.join(", ")}). Avaa kurssi Moodlessa, niin se päivittyy.*`, "");
+    lines.push(`*Osa kurssista puuttuu vielä (${missing.join(", ")}). Päivitä kurssi Kurssikaverissa, niin se täydentyy.*`, "");
   }
 
   // Omat linkit: nettisivut, jotka käyttäjä on tallentanut kurssille ponnahdusikkunasta (uusin ensin)
@@ -213,6 +210,15 @@ export function contentsMarkdown(course, content, saved, moodleUrl, now = Date.n
     lines.push("");
   }
 
+  const rooms = meetingRooms(content);
+  if (rooms.length) {
+    lines.push("## Etäluentolinkit", "");
+    for (const room of rooms) {
+      lines.push(`- [${mdText(room.service)}](${mdUrl(room.url)})`);
+      for (const m of room.mentions) lines.push(`    - ${mdText(m.section)}: ${mdText(m.text)}`);
+    }
+    lines.push("");
+  }
   lines.push("## Kurssimateriaalit", "");
   // Säilytetään aiemman sisällysluettelon uusien materiaalien yhteenveto.
   const fresh = [];
@@ -227,7 +233,7 @@ export function contentsMarkdown(course, content, saved, moodleUrl, now = Date.n
     }
   }
   if (fresh.length > 0) lines.push("### Uutta (14 päivää)", "", ...fresh, "");
-  if (sortedSections(content).length === 0) lines.push("Avaa kurssi Moodlessa, niin sen materiaalien luettelo päivittyy tähän.", "");
+  if (sortedSections(content).length === 0) lines.push("Päivitä kurssi Kurssikaverissa, niin sen materiaalien luettelo päivittyy tähän.", "");
   for (const [section, info] of sortedSections(content)) {
     lines.push(`### ${mdText(section)}`, "");
     let label = null;
@@ -265,6 +271,10 @@ function itemLines(item, saved, now) {
       lines.push(stored ? `    - [${label}](${localLink(stored.path)})${fileFresh}${stored.updated ? UPDATED_MARK : ""}`
         : `    - [${label}](${file.url}) – ei tallennettu${fileFresh}`);
     }
+  } else if (item.kind === "video" && item.fileKey && savedFile(saved[item.fileKey])) {
+    // Moodleen ladattu video, joka on tallennettu: linkki omaan tiedostoon
+    const file = savedFile(saved[item.fileKey]);
+    lines.push(`- [${name}](${localLink(file.path)}) – ${kind}, ${item.service}${fresh}${file.updated ? UPDATED_MARK : ""}`);
   } else {
     const details = [kind];
     if (item.kind === "video") details.push(item.service, item.duration);

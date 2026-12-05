@@ -13,19 +13,18 @@ export async function prepareObsidian(folder, settings) {
   return { ...settings.obsidian, enabled: true, vault: root.name, prefix: "", path: "" };
 }
 
-// compact = Asetusten avattava ohje: otsikko ja juurilause ovat jo ympäröivässä näkymässä.
-export function obsidianInstructions(name, { compact = false } = {}) {
+export const OBSIDIAN_DOWNLOAD = "https://obsidian.md/download";
+
+// extra: valinnainen lisäpainike samalle riville (esim. Avaa Opinnot Obsidianissa)
+export function obsidianInstructions(name, extra = "") {
   return `<div class="obs-instructions">
-    ${compact ? "" : "<p><strong>Avaa kansio vielä Obsidianissa</strong></p>"}
     <ol>
-      <li>Avaa Obsidianin holvivalinta.</li>
-      <li>Valitse <strong>Open folder as vault</strong> (Avaa kansio holvina).</li>
-      <li>Valitse nykyinen opintokansiosi <strong class="obs-folder-name">${escapeHtml(name)}</strong>.</li>
+      <li>Asenna Obsidian, jos sitä ei vielä ole: <a href="${OBSIDIAN_DOWNLOAD}" target="_blank" rel="noopener">obsidian.md/download</a>.</li>
+      <li>Paina <strong>Avaa Obsidianin kansiovalinta</strong>, valitse <strong>Open folder as vault</strong> ja avaa kansio <strong class="obs-folder-name">${escapeHtml(name)}</strong>.</li>
     </ol>
-    ${compact ? "" : "<p>Opintokansio on holvin juuri. Holvin nimi on kansion nimi.</p>"}
-    <div class="actions"><a class="btn2" href="obsidian://choose-vault">Avaa Obsidianin holvivalinta</a></div>
+    <div class="actions"><a class="btn2 primary" href="obsidian://choose-vault">Avaa Obsidianin kansiovalinta</a>${extra}</div>
     <details><summary>Jos tiedostot eivät näy Obsidianissa</summary>
-      <p>Jos kansiota on tyhjennetty tai täytetty Obsidianin ollessa auki, tiedostolista voi jäädä vanhaan tilaan. Sulje holvi ja avaa se uudelleen. Voit myös avata Obsidianin komentovalikon (Ctrl+P) ja valita <strong>Reload app without saving</strong>.</p>
+      <p>Sulje holvi ja avaa se uudelleen, tai valitse Obsidianissa Ctrl+P → <strong>Reload app without saving</strong>. Jos PowerPointit tai Excelit puuttuvat: <strong>Files and links → Detect all file extensions</strong>.</p>
     </details>
   </div>`;
 }

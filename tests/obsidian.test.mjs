@@ -10,6 +10,8 @@ import { DEFAULT_SETTINGS, MOODLE_URL } from "../shared/store.js";
 import { makeVault, isObsidianVault } from "../shared/fsstore.js";
 import { prepareObsidian, obsidianInstructions } from "../shared/obsidian.js";
 import * as backup from "../shared/backup.js";
+import * as thesis from "../shared/thesis.js";
+import { semesterFor } from "../shared/rules.js";
 
 function directory(name, initial = {}) {
   const entries = new Map(Object.entries(initial));
@@ -105,12 +107,12 @@ test("avausohje näyttää oikean kansion ja tulostaa sen nimen turvallisesti", 
 
 const viewSource = await readFile(new URL("../views/settingsView.js", import.meta.url), "utf8");
 function view(fs = filesystem()) {
-  let stored = { settings: settings() };
+  let stored = { settings: settings(), courses: [] } /* loadAll antaa aina kurssilistan */;
   const events = {};
   const ctx = { get data() { return stored; }, state: { view: "settings", message: null },
     render: () => { ctx.html = sandbox.render(ctx); }, refresh: async () => ctx.render(),
     showMessage: (kind, text) => { ctx.state.message = { kind, text }; ctx.render(); } };
-  const sandbox = vm.createContext({ ...ui, ...skins, ...backup, icon, DEFAULT_SETTINGS, MOODLE_URL, folder: fs, prepareObsidian, obsidianInstructions,
+  const sandbox = vm.createContext({ ...ui, ...skins, ...backup, ...thesis, semesterFor, icon, DEFAULT_SETTINGS, MOODLE_URL, folder: fs, prepareObsidian, obsidianInstructions,
     newId: () => "test", withLock: async task => task(), loadAll: async () => structuredClone(stored),
     save: async changes => { stored = { ...stored, ...changes }; },
     saveSettings: async changes => { const patch = typeof changes === "function" ? changes(stored.settings) : changes; stored.settings = { ...stored.settings, ...patch }; },
@@ -122,6 +124,7 @@ function view(fs = filesystem()) {
   const click = async action => events.click({ target: { closest: () => ({ dataset: { action, id: "obsidian" } }) } });
   return { ctx, fs, click, get stored() { return stored; },
     toggleOff: () => events.change({ target: { id: "obs-enabled", checked: false } }),
+    markIndexReady: () => { stored.contentsMeta = { _index: { hash: "testi" } }; ctx.render(); },
     setSettings: patch => { stored.settings = { ...stored.settings, ...patch }; } };
 }
 
@@ -133,8 +136,11 @@ test("asetussivu näyttää käyttöönoton ja ohjeet ilman holvin nimi- tai pol
   await v.click("obs-setup");
   assert.equal(v.stored.settings.obsidian.vault, "Testiopinnot");
   assert.ok(v.ctx.html.includes("Open folder as vault"));
-  assert.ok(v.ctx.html.includes("Holvi on valmisteltu"));
-  assert.ok(v.ctx.html.includes("Kokeile: avaa Opinnot.md"));
+  assert.ok(v.ctx.html.includes("Kansio valmisteltu"));
+  assert.ok(v.ctx.html.includes("Avaa Obsidianin kansiovalinta"));
+  assert.ok(!v.ctx.html.includes("Avaa Opinnot Obsidianissa"));
+  v.markIndexReady();
+  assert.ok(v.ctx.html.includes("Avaa Opinnot Obsidianissa"));
 });
 
 test("pois kytkeminen piilottaa avauspainikkeet ja säilyttää holvin, tiedostot ja asetukset", async () => {
@@ -161,7 +167,7 @@ test("puuttuva lupa tai kirjoitusvirhe näyttää virheen eikä merkitse käytt�
     assert.equal(v.stored.settings.obsidian.enabled, false);
     assert.equal(v.ctx.state.message.kind, "error");
     assert.ok(v.ctx.html.includes('data-action="obs-setup"'));
-    assert.ok(!v.ctx.html.includes("Holvi on valmisteltu"));
+    assert.ok(!v.ctx.html.includes("obsidian://choose-vault"));
   }
 });
 

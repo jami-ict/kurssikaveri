@@ -1,16 +1,25 @@
 // courseView.js – yhden kurssin sivu: määräajat, uudet kohteet ja koko sisältö
 // Moodlen välilehtien mukaan (sama rakenne kuin kurssin kansio ja Kurssin tiedot.md).
 
+import { citationParts } from '../shared/citation.js';
 import { courseFolder, COURSE_FILE } from "../shared/rules.js";
 import { updateData, moodleBase } from "../shared/store.js";
 import { escapeHtml, STATUS_LABELS, obsidianUrl, openEntry, baseName, isPresent, formatDate, saveCourseFiles, saveCourseLabel, savingCourses, ask } from "../shared/ui.js";
 import { courseSummary, courseDates, formatDeadline, relativeDays, isNew } from "../shared/status.js";
-import { KINDS, fileKey, videoInfo, formatStart } from "../shared/contents.js";
+import { KINDS, fileKey, itemFileKey, videoInfo, formatStart } from "../shared/contents.js";
 import { icon } from "../shared/icons.js";
 import { requestPermission, permissionState, readFile } from "../shared/fsstore.js";
 import { readableText, readErrorMessage, downloadPathPattern, missingDownloadMessage } from "../shared/savedText.js";
+import { fetchMaterialLists } from "../shared/syncbar.js";
+import { listResultMessage } from "../shared/courseFetch.js";
 
-const FILTERS = [["all", "Kaikki"], ["files", "Tiedostot"], ["links", "Linkit ja videot"]];
+let listing = ""; // kurssin materiaaliluettelon haku kesken: etenemisteksti
+let checkingTasks = false;          // tehtävien palautustilojen tarkistus kesken (Kesken-suodatin)
+const autoChecked = new Set();      // kurssit, joiden tilat on tällä sivukerralla jo tarkistettu automaattisesti
+
+import { meetingRooms, courseTasks, changeText, submissionLabels } from "../shared/courseOverview.js";
+
+const FILTERS = [["all", "Kaikki"], ["unfinished", "Kesken"], ["files", "Tiedostot"], ["links", "Linkit ja videot"]];
 const CLIP_FOLDER_TEXT = "Omat tallennukset";
 const LINKISH = ["link", "video", "tool"];
 
@@ -68,8 +77,10 @@ export function render(ctx) {
 
   html += `
     <div class="actions">
-      ${s.content && (s.unsaved > 0 || s.unknownFolders > 0) ? `<button class="btn primary" data-action="save-course" ${savingCourses.has(course.moodleId) ? "disabled" : ""}>${saveCourseLabel(s, course.moodleId)}</button>` : ""}
-      ${course.moodleId ? `<button class="btn${s.content && (s.unsaved > 0 || s.unknownFolders > 0) ? "" : " primary"}" data-action="open-url" data-url="${escapeHtml(`${moodleBase(settings)}/course/view.php?id=${course.moodleId}`)}">Avaa Moodlessa</button>` : ""}
+      ${s.content && (s.unsaved > 0 || s.unknownFolders > 0) ? `<button class="btn primary" data-action="save-course" data-moodle="${course.moodleId}" ${savingCourses.has(course.moodleId) ? "disabled" : ""}>${saveCourseLabel(s, course.moodleId)}</button>` : ""}
+      ${course.moodleId ? `<button class="btn${s.materialsUnchecked && !(s.content && (s.unsaved > 0 || s.unknownFolders > 0)) ? " primary" : ""}" data-action="refresh-course" ${listing ? "disabled" : ""}
+        title="Etsii Moodlesta kurssin uudet tiedostot, linkit ja videot. Mitään ei vielä tallenneta.">${listing ? "Päivitetään…" : s.collectedTabs ? "Päivitä tämä kurssi" : "Etsi tiedostot Moodlesta"}</button>` : ""}
+      ${course.moodleId ? `<button class="btn${s.content && (s.unsaved > 0 || s.unknownFolders > 0) || s.materialsUnchecked ? "" : " primary"}" data-action="open-url" data-url="${escapeHtml(`${moodleBase(settings)}/course/view.php?id=${course.moodleId}`)}">Avaa Moodlessa</button>` : ""}
       ${obsidian ? `<button class="btn" data-action="open-url" data-url="${escapeHtml(obsidian)}">Avaa Obsidianissa</button>` : ""}
       ${settings.storage !== "folder" && meta && meta.downloadId ? `<button class="btn" data-action="show-folder" data-download="${meta.downloadId}">Näytä kansio</button>` : ""}
     </div>
@@ -90,7 +101,7 @@ export function render(ctx) {
   }
 
   if (s.endingSoon && s.unsaved > 0) {
-    html += `<div class="notice info">Kurssi päättyy ${s.daysLeft} päivän päästä, ja ${s.unsaved} ${s.unsaved === 1 ? "tiedosto on" : "tiedostoa on"} tallentamatta.
+    html += `<div class="notice info">Kurssi päättyy ${s.daysLeft} päivän kuluttua, ja ${s.unsaved} ${s.unsaved === 1 ? "tiedosto on" : "tiedostoa on"} tallentamatta.
       Kurssin materiaalit voivat poistua näkyvistä kurssin päätyttyä.</div>`;
   }
 
@@ -103,7 +114,7 @@ export function render(ctx) {
     html += fold(folds, "deadlines", "Määräajat", "clock", summary, `<div class="list">${s.deadlines.map(d => `
       <div class="row">
         <div style="min-width:0">
-          <div class="name">${escapeHtml(d.name)}</div>
+          <div class="name">${escapeHtml(d.name)}</div>${changeText(d,now) ? `<div>${escapeHtml(changeText(d,now))}</div>` : ""}
           <div class="muted">${escapeHtml(d.label)} ${formatDeadline(d.time)} · ${d.submitted
             ? `<span class="tag ok">${icon("check")} Palautettu</span>`
             : `<span class="${d.overdue ? "error" : ""}">${relativeDays(d.time, now)}</span>`}</div>
@@ -113,6 +124,10 @@ export function render(ctx) {
       <p class="muted small">Vain Moodlen tehtävät, joille on asetettu määräaika. Tarkista kurssin ohjeet.</p>`);
   }
 
+  const rooms = meetingRooms(s.content);
+  if (rooms.length) html += fold(folds, "meetings", "Etäluentolinkit", "link", rooms.map(r=>r.service).join(", "), rooms.map(r=>
+    `<div class="srow"><a href="${escapeHtml(r.url)}" target="_blank" rel="noopener">${escapeHtml(r.service)}</a>
+    ${r.mentions.map(m=>`<p>${escapeHtml(m.text)} · <a href="${escapeHtml(m.source)}" target="_blank" rel="noopener">${escapeHtml(m.section)} Moodlessa</a></p>`).join("")}</div>`).join(""));
   // Uutta
   if (s.newItems.length) {
     const summary = `${s.newItems.length} ${s.newItems.length === 1 ? "uusi kohde" : "uutta kohdetta"} · ${s.newItems[0].name}`;
@@ -137,8 +152,8 @@ export function render(ctx) {
   }
   if (!s.content) {
     const files = otherFiles(ctx, course, new Set());
-    html += fold(folds, "content", "Sisältö", "folder", "Sisältöä ei ole vielä luettu Moodlesta",
-      `<div class="list"><div class="empty">Avaa kurssi kerran Moodlessa, niin sen tiedostot, linkit ja videot tulevat tänne näkyviin.</div></div>`
+    html += fold(folds, "content", "Sisältö", "folder", "Tiedostoja ei vielä etsitty",
+      `<div class="list"><div class="empty">Paina <strong>Etsi tiedostot Moodlesta</strong>, niin kurssin tiedostot, linkit ja videot tulevat tänne näkyviin. Mitään ei vielä tallenneta.</div></div>`
       + (files ? `<h3>Muut tallennetut tiedostot</h3>${files}` : ""));
     return html + foot;
   }
@@ -146,12 +161,25 @@ export function render(ctx) {
   // Sisältö välilehdittäin
   let contentHtml = `<div class="tabs">${FILTERS.map(([key, label]) => `<button class="tab ${state.itemFilter === key ? "active" : ""}" id="course-filter-${key}" data-action="filter" data-filter="${key}" aria-pressed="${state.itemFilter === key}">${label}</button>`).join("")}</div>`;
   const missing = s.unreadTabs;
-  if (missing.length) contentHtml += `<p class="muted">Osa kurssista puuttuu vielä (${missing.map(escapeHtml).join(", ")}). Avaa kurssi Moodlessa, niin se päivittyy.</p>`;
-  else if (s.materialsUnchecked) contentHtml += `<p class="muted">Kaikkia materiaaleja ei ole vielä tarkistettu. Avaa kurssi Moodlessa, niin sisältö päivittyy.</p>`;
+  if (missing.length) contentHtml += `<p class="muted">Osa kurssista puuttuu vielä (${missing.map(escapeHtml).join(", ")}). Paina <strong>Päivitä tämä kurssi</strong>, niin puuttuvat välilehdet luetaan.</p>`;
+  else if (s.materialsUnchecked) contentHtml += `<p class="muted">Kaikkia välilehtiä ei ole vielä luettu. Paina <strong>Päivitä tämä kurssi</strong>.</p>`;
 
   const used = new Set();
   const sections = Object.entries(s.content.sections || {}).sort((a, b) => a[1].order - b[1].order);
+  if (state.itemFilter === "unfinished") {
+    const tasks = courseTasks(s.content, (data.deadlines?.items || []).filter(d=>d.moodleId===course.moodleId), data.deadlines?.observations);
+    // Oikealla tila ja määräaika; tilan tarkistusaika erikseen, ettei sitä luule määräajaksi
+    const due = t => t.due ? ` · ${t.due < Date.now() ? "määräaika oli" : "määräaika"} ${formatDeadline(t.due)}` : "";
+    const row = t => `<div class="row"><a href="${escapeHtml(t.url)}" target="_blank" rel="noopener">${escapeHtml(t.name)}</a>
+      <span class="task-state">${submissionLabels[t.status] || "Tila ei tiedossa"}${due(t)}${t.checked ? `<small class="muted">tila tarkistettu ${formatDate(t.checked)}</small>` : ""}</span></div>`;
+    const open = tasks.filter(t=>t.status && t.status !== "submitted");
+    const unknown = tasks.filter(t=>!t.status);
+    if (tasks.some(t => t.status !== "submitted")) contentHtml += `<div class="task-check"><button class="btn small" data-action="check-tasks" ${checkingTasks ? "disabled" : ""}>${checkingTasks ? "Tarkistetaan tiloja…" : "Tarkista tilat Moodlesta"}</button></div>`;
+    contentHtml += open.length ? `<div class="list">${open.map(row).join("")}</div>` : `<p class="muted">Ei tiedossa olevia keskeneräisiä palautuksia.</p>`;
+    if (unknown.length) contentHtml += `<details><summary>Tila ei tiedossa (${unknown.length})</summary><div class="list">${unknown.map(row).join("")}</div></details>`;
+  }
   for (const [name, info] of sections) {
+    if (state.itemFilter === "unfinished") break;
     const items = info.items.filter(i => state.itemFilter === "all"
       || (state.itemFilter === "files" ? ["file", "folder"].includes(i.kind) : LINKISH.includes(i.kind)));
     if (items.length === 0 && state.itemFilter !== "all") continue;
@@ -160,8 +188,8 @@ export function render(ctx) {
     contentHtml += `<div class="list">${items.map(item => itemRow(item, s, data, now, used)).join("")}</div>`;
   }
   const others = otherFiles(ctx, course, used);
-  if (others && state.itemFilter !== "links") contentHtml += `<h3>Muut tallennetut tiedostot</h3>${others}`;
-  const summary = `${s.saved}/${s.total} tiedostoa tallennettu · ${s.links} linkkiä ja videota${s.materialsUnchecked ? " · materiaaleja tarkistamatta" : ""}`;
+  if (others && ["all","files"].includes(state.itemFilter)) contentHtml += `<h3>Muut tallennetut tiedostot</h3>${others}`;
+  const summary = `${s.saved}/${s.total} tiedostoa tallennettu · ${s.links} linkkiä ja videota${s.materialsUnchecked ? " · osa välilehdistä lukematta" : ""}`;
   html += fold(folds, "content", "Sisältö", "folder", summary, contentHtml);
   return html + foot;
 }
@@ -187,8 +215,8 @@ function itemRow(item, s, data, now, used) {
   let actions = "";
   let extra = "";
 
-  if (item.kind === "file") {
-    const entry = s.savedMap[fileKey(item.cmid)];
+  if (itemFileKey(item)) { // tiedosto tai Moodleen ladattu video
+    const entry = s.savedMap[itemFileKey(item)];
     if (entry) used.add(entry.id);
     actions = entry && entry.update
       ? `<span class="tag upd">Päivitetty Moodlessa</span><button class="btn small primary" data-action="save-update" data-id="${escapeHtml(entry.id)}">Tallenna uusi versio</button><button class="btn small" data-action="open-file" data-id="${escapeHtml(entry.id)}">Avaa vanha</button>`
@@ -200,7 +228,7 @@ function itemRow(item, s, data, now, used) {
     const savedCount = files.filter(f => s.savedMap[fileKey(item.cmid, f.subpath, f.name)]).length;
     actions = item.files
       ? `<span class="${savedCount === files.length && files.length ? "tag ok" : "muted small"}">${savedCount}/${files.length} tallennettu</span>`
-      : `<span class="muted small">Tiedostot näkyvät, kun kurssi on avattu Moodlessa</span>`;
+      : `<span class="muted small">Tiedostot selviävät, kun tallennat kurssin tiedostot</span>`;
     actions += `<button class="btn small" data-action="open-url" data-url="${escapeHtml(item.moodleUrl)}">Moodlessa</button>`;
     if (files.length) {
       extra = `<details class="folder-files"><summary>Näytä tiedostot (${files.length})</summary>${files.map(f => {
@@ -275,11 +303,16 @@ function savedTexts(data, course, folds) {
     let host = "";
     try { host = new URL(t.url).hostname.replace(/^www\./, ""); } catch (e) { /* ei osoite */ }
     const fileUrl = obsidianUrl(data.settings, `${courseFolder(data.settings, course)}/${t.path}`);
+    const publication = data.publications?.[t.publicationId];
+    const citation = publication && citationParts(publication,t.location);
     return `
     <div class="row item">
       <div style="min-width:0;flex:1">
         <div class="name">${escapeHtml(t.title || host || "Tallennettu teksti")}</div>
         <div class="muted small">${[host, `tallennettu ${formatDate(t.saved)}`].filter(Boolean).map(escapeHtml).join(" · ")}</div>
+        ${citation ? `<details data-citation="${escapeHtml(t.id)}" ${folds.citationId === t.id ? "open" : ""} id="citation-${escapeHtml(t.id)}"><summary>SAMK-lähdeviite · ${escapeHtml(citation.inline)}</summary>
+          <blockquote>${escapeHtml(t.excerpt)}</blockquote>
+          ${[["inline","Tekstiviittaus"],["entry","Lähdeluettelomerkintä"]].map(([key,label])=>`<p>${escapeHtml(citation[key])}</p><button class="btn small" data-action="copy-citation" data-kind="${key}" data-id="${escapeHtml(t.id)}">Kopioi ${label.toLowerCase()}</button>`).join("")}</details>` : ""}
         ${t.note ? `<div class="muted small clamp">${escapeHtml(t.note)}</div>` : ""}
         ${(t.tags || []).length ? `<div class="muted small">${t.tags.map(tag => `#${escapeHtml(tag)}`).join(" ")}</div>` : ""}
       </div>
@@ -364,9 +397,36 @@ function otherFiles(ctx, course, used) {
     </div>`).join("")}</div>`;
 }
 
+// Tehtävien palautustilat Moodlesta (background.js: checkCourseTasks, enintään 10 kerralla).
+// force = myös äskettäin tarkistetut; muuten vain tuntemattomat ja yli 12 h vanhat.
+async function checkTasks(ctx, course, force) {
+  if (checkingTasks) return;
+  checkingTasks = true;
+  ctx.render();
+  try {
+    const { checked, found } = await ask("checkCourseTasks", { moodleId: course.moodleId, force });
+    await ctx.refresh();
+    // Tila luetaan tehtäväsivun palautustaulukosta; sivu ilman taulukkoa (esim. ei palautusta Moodlessa) jää tarkistamatta
+    if (checked && found < checked) ctx.showMessage("info", `Tarkistettiin ${checked} tehtävää. ${checked - found} tehtävän sivulta ei löytynyt palautuksen tilaa.`);
+    else if (force) ctx.showMessage("ok", checked ? `Tarkistettiin ${checked} tehtävän tila.` : "Tarkistettavia tehtäviä ei ollut.");
+  } catch (error) {
+    ctx.showMessage("error", `Tilojen tarkistus epäonnistui. ${error.message}`);
+  } finally {
+    checkingTasks = false;
+    ctx.render();
+  }
+}
+
 export function bind(root, ctx) {
   const course = ctx.data.courses.find(c => c.id === ctx.state.courseId);
 
+  root.addEventListener("toggle",event=>{
+    const id = event.target.dataset?.citation;
+    if (!id || !course) return;
+    const folds = courseFolds(ctx.state,course.id);
+    if (event.target.open) folds.citationId=id;
+    else if (folds.citationId===id) folds.citationId=null;
+  },true);
   const status = root.querySelector("#course-status");
   if (status) status.addEventListener("change", async () => {
     try {
@@ -418,14 +478,43 @@ export function bind(root, ctx) {
             : `Tallennettiin ${done} ${done === 1 ? "uusi versio" : "uutta versiota"}. Vanhat versiot ovat kohdassa Muut tallennetut tiedostot.`);
           break;
         }
-        case "filter": ctx.state.itemFilter = el.dataset.filter; ctx.render(); break;
+        case "filter":
+          ctx.state.itemFilter = el.dataset.filter;
+          ctx.render();
+          // Kesken avattu ensimmäistä kertaa: tuntemattomat ja yli 12 h vanhat tilat tarkistetaan itsestään
+          if (el.dataset.filter === "unfinished" && !autoChecked.has(course.id)) {
+            autoChecked.add(course.id);
+            await checkTasks(ctx, course, false);
+          }
+          break;
+        case "check-tasks": await checkTasks(ctx, course, true); break;
         case "show-text": await showSavedText(ctx, course, el); break;
+        case "refresh-course": {
+          if (listing) break;
+          listing = "Päivitetään…";
+          ctx.render();
+          let result;
+          try { result = await fetchMaterialLists(ctx, [course], text => { listing = text; }); }
+          finally { listing = ""; }
+          await ask("checkCourseTasks", { moodleId: course.moodleId, force: true }).catch(() => {}); // tehtävien tilat samalla
+          await ctx.refresh();
+          const message = listResultMessage(result);
+          ctx.showMessage(message ? message.kind : "ok", message ? message.text : "Kurssin tiedot päivitetty Moodlesta.");
+          break;
+        }
         case "open-url": chrome.tabs.create({ url: el.dataset.url }); break;
         case "show-folder": chrome.downloads.show(Number(el.dataset.download)); break;
         case "remove-link":
           await ask("removeBookmark", { id: el.dataset.id });
           ctx.showMessage("ok", "Linkki poistettu.");
           break;
+        case "copy-citation": {
+          const item = ctx.data.savedTexts.find(t=>t.id===el.dataset.id);
+          const parts = citationParts(ctx.data.publications[item.publicationId],item.location);
+          await navigator.clipboard.writeText(parts[el.dataset.kind]);
+          el.textContent = "✓ Kopioitu";
+          break;
+        }
         case "remove-text":
           if (!confirm("Poistetaanko tallennus listalta? Tiedosto jää kurssin kansioon.")) return;
           await ask("removeSavedText", { id: el.dataset.id });

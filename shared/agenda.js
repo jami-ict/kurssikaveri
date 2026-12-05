@@ -26,6 +26,13 @@ export function parseDateKey(key) {
 }
 
 // Oman merkinnän aika: kellonaika tai päivän loppu, jos aikaa ei annettu
+// Tapahtuman kellonaika kaikissa näkymissä: "klo 14.00". Ilman kellonaikaa määräaika on voimassa
+// "päivän loppuun" (entryTime: 23.59.59), muu merkintä "koko päivä".
+export function eventTimeText(e) {
+  if (!e.allDay) { const d = new Date(e.time); return `klo ${d.getHours()}.${String(d.getMinutes()).padStart(2, "0")}`; }
+  return e.type === "deadline" ? "päivän loppuun" : "koko päivä";
+}
+
 export function entryTime(entry) {
   const day = new Date(parseDateKey(entry.date));
   if (entry.time) {
@@ -49,7 +56,7 @@ export function allEvents(data) {
       courseName: course ? course.name : parseMoodleCourseName(d.courseTitle || "").name,
       color: colorForCourse(data, course, d.moodleId),
       filterKey: course ? course.id : `m${d.moodleId}`,
-      url: d.url, note: "", entry: null, done: !opens && Boolean(d.submitted)
+      change: d.change, status: data.deadlines.observations?.[d.cmid]?.status, url: d.url, note: "", entry: null, done: !opens && Boolean(d.submitted)
     });
   }
   for (const e of data.ownEntries || []) {
