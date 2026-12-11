@@ -2,7 +2,7 @@
 //
 // Päivitä hakee Moodlesta määräajat ja aktiivisten kurssien materiaaliluettelot (shared/courseFetch.js:
 // vain kurssisivut ja niiden välilehdet). Tallenna koneelle tallentaa kurssien puuttuvat tiedostot.
-// Tilat: ei uutta ("Määräajat päivitetty 9.42") → päivitetään ("Päivitetään 3/8 · Kurssi…") → uusia löytyi
+// Tilat: ei uutta ("Päivitetty 9.42") → päivitetään ("Päivitetään 3/8 · Kurssi…") → uusia löytyi
 // ("Tallenna koneelle (N)" liukuu esiin ja viereen "N tiedostoa ei vielä koneellasi") → tallennettu ("N tiedostoa tallennettu" hetken ajan).
 // Käyttö: renderSync(ctx) palauttaa HTML:n, handleSync(action, ctx) hoitaa painallukset.
 
@@ -101,7 +101,8 @@ export function renderSync(ctx, { homeSummaries } = {}) {
   // Haun jälkeen kerrotaan, että löydetyt tiedostot ovat vielä tallentamatta. Häviää tallennuksen alkaessa.
   // Tänään-sivulla sama tieto on jo rivillä "N kurssilla on X tiedostoa tallentamatta" (unsavedNote).
   else if (saveHint && unsaved && !homeSummaries) text = `${unsaved} ${unsaved === 1 ? "tiedosto" : "tiedostoa"} ei vielä koneellasi`;
-  else if (fetched) text = `${homeSummaries ? "Määräajat päivitetty" : "Päivitetty"} ${sameDay(fetched, Date.now()) ? "" : formatDay(fetched) + " klo "}${clock(fetched)}`;
+  // Sama aikateksti kaikilla sivuilla: Päivitä hakee sekä määräajat että kurssien tiedostot
+  else if (fetched) text = `Päivitetty ${sameDay(fetched, Date.now()) ? "" : formatDay(fetched) + " klo "}${clock(fetched)}`;
 
   const saveLabel = `Tallenna koneelle${unsaved ? ` (${unsaved})` : ""}`;
   const saveButton = (homeSummaries ? work : unsaved > 0) && (homeSummaries || !savedNote)

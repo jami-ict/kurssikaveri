@@ -127,6 +127,10 @@ test("Tänään-sivun Päivitä vaihtuu painikkeeksi Etsi tiedostot Moodlesta, k
   let html = renderHome(ctx);
   assert.match(html, /<span>Päivitä<\/span>/);
   assert.doesNotMatch(html, /Etsi tiedostot Moodlesta|materials-notice/);
+  ctx.data.deadlines.fetched = Date.now();
+  html = renderHome(ctx);
+  assert.match(html, /data-sync-status>Päivitetty \d/, "sama aikateksti kuin Kalenteri- ja Kurssit-sivulla");
+  delete ctx.data.deadlines.fetched;
   ctx.data.courses.push({ id: "one", name: "Perushoito & anatomia", moodleId: 32, status: "active" });
   html = renderHome(ctx);
   assert.match(html, /Mitään ei vielä tallenneta./);

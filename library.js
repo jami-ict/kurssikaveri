@@ -104,6 +104,9 @@ function render() {
   const oldMain = document.getElementById("main");
   const main = oldMain.cloneNode(false);
   main.innerHTML = view.render(ctx);
+  // Päivitys- ja tallennuspainikkeet liukuvat esiin vain ilmestyessään (style.css: kk-grow, .sync-s.shown)
+  const shown = new Set([...oldMain.querySelectorAll(".sync-s[data-action]")].map(button => button.dataset.action));
+  main.querySelectorAll(".sync-s[data-action]").forEach(button => button.classList.toggle("shown", shown.has(button.dataset.action)));
   replacing = true;
   try { oldMain.replaceWith(main); } finally { replacing = false; }
   view.bind(main, ctx);
