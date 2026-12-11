@@ -79,3 +79,14 @@ test("tallennuskuittaus erottaa tallennetut, odottavat ja epäonnistuneet tiedos
     kind: "ok", text: "Tallennettiin 2 tiedostoa."
   });
 });
+
+test("ilman opintokansion lupaa tallennettuja ei näytetä varmasti koneella olevina", () => {
+  const all = progressState({ total: 7, saved: 7, unverified: true });
+  assert.equal(all.kind, "unverified");
+  assert.equal(all.text, "Kaikki tiedostot tallennettu aiemmin · Kurssikaveri ei voi tarkistaa kansiota ilman lupaa");
+  assert.equal(progressState({ total: 7, saved: 4, unverified: true }).text,
+    "4 / 7 tiedostoa tallennettu aiemmin · Kurssikaveri ei voi tarkistaa kansiota ilman lupaa");
+  // Ei tallennettuja: tarkistettavaa ei ole, joten viesti on tavallinen. Keskeneräinen lataus näkyy edelleen ensin.
+  assert.equal(progressState({ total: 7, saved: 0, unverified: true }).text, "0 / 7 tiedostoa koneellasi");
+  assert.equal(progressState({ total: 7, saved: 7, downloading: 1, unverified: true }).kind, "busy");
+});

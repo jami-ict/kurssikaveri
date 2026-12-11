@@ -98,6 +98,14 @@ export function backupSummary(backup) {
   return parts.join(", ");
 }
 
+// Tänään-sivun ilmoitus palautuksen jälkeen: mitä palautettiin ja miten tiedostojen tila tarkistetaan
+export function restoreMessage(courses, ownEntries) {
+  const parts = [`${courses} ${courses === 1 ? "kurssi" : "kurssia"}`];
+  if (ownEntries) parts.push(`${ownEntries} ${ownEntries === 1 ? "oma merkintä" : "omaa merkintää"}`);
+  return `Tiedot palautettiin varmuuskopiosta: ${parts.join(" ja ")}. Paina Etsi tiedostot Moodlesta, niin Kurssikaveri `
+    + "hakee kurssien tiedostoluettelot ja tarkistaa, mitkä tiedostot ovat jo kansiossasi.";
+}
+
 // Tallennuspäivä suomalaisittain, esim. "15.11.2026" ("" jos ei tiedossa)
 export function backupDay(backup) {
   const d = new Date(backup.saved);

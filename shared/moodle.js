@@ -124,6 +124,8 @@ export function isImportedCourse(id, existing, moodleMap) {
 // Muuttaa Moodlen kurssit tuonnin esikatselun riveiksi.
 // pastIds (valinnainen) = Moodlen menneissä olevat kurssit (fetchMoodlePastIds): niiden tilaksi ehdotetaan
 // Päättynyt, vaikka loppupäivä olisi vielä tulevaisuudessa (esim. kurssi merkitty suoritetuksi).
+// hidden = opiskelija on poistanut kurssin näkymästä Moodlessa (Poista näkymästä; Moodlen käyttäjäasetus, ei opettajan
+// piilotus). Tällaista kurssia ei valita valmiiksi.
 export function toImportRows(moodleCourses, existing, moodleMap, pastIds = null) {
   return moodleCourses.map(m => {
     const parsed = parseMoodleCourseName(m.fullname, m.shortname);
@@ -141,7 +143,7 @@ export function toImportRows(moodleCourses, existing, moodleMap, pastIds = null)
       end: m.enddate,
       hidden: m.hidden,
       imported,
-      selected: !imported
+      selected: !imported && !m.hidden
     };
   });
 }

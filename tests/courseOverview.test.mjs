@@ -76,6 +76,19 @@ test("kurssisivun Kesken-suodattimessa on tilojen tarkistuspainike", async () =>
   const html = render({data, exists:{}, state:{courseId:"c", itemFilter:"unfinished"}, now:Date.now()});
   assert.ok(html.includes('data-action="check-tasks"'));
   assert.ok(html.includes("Tila ei tiedossa (1)"));
+  assert.ok(html.includes("Palauttamatta olevat tehtävät kurssisivulta, myös myöhästyneet ja ne, joilla ei ole määräaikaa."));
+});
+
+test("Määräajat-listan alateksti kertoo lähteen ja eron Kesken-listaan", async () => {
+  const { render } = await import("../views/courseView.js");
+  const content = {sections:{General:{order:0,items:[]}}};
+  const time = Date.now() + 5 * 24 * 3600 * 1000;
+  const data = {settings:DEFAULT_SETTINGS, courses:[course], courseContent:{12:content}, contentsMeta:{}, moodleMap:{12:"c"},
+    deadlines:{items:[{id:1,moodleId:12,cmid:1,module:"assign",eventtype:"due",name:"T1",time,url:page}],observations:{}},
+    downloads:{}, bookmarks:[], savedTexts:[], viewPrefs:{}, ownEntries:[]};
+  const html = render({data, exists:{}, state:{courseId:"c", itemFilter:"all"}, now:Date.now()});
+  assert.ok(html.includes("Tulevat määräajat Moodlen kalenterista, myös jo palautetut."));
+  assert.ok(!html.includes("Palauttamatta olevat tehtävät kurssisivulta"), "Kesken-teksti vain Kesken-suodattimessa");
 });
 
 test("palautuksen tila: tilaluokka, aloittamaton palautus ja ei palautustaulukkoa", async () => {

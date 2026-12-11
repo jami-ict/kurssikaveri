@@ -17,8 +17,10 @@ export function isNew(firstSeen, now = Date.now()) {
 }
 
 // Mitkä tallennetut tiedostot ovat yhä levyllä?
-//   { latauksenId: true | false, folderFiles: { polku: true | false } | null }
+//   { latauksenId: true | false, folderFiles: { polku: true | false } | null, unverified: true | false }
 // Latauskansiossa Chrome tietää sen. Omassa kansiossa katsotaan kansiosta, jos siihen on lupa (muuten null).
+// unverified = opintokansiossa on tallennettuja tiedostoja, mutta kansiota ei voitu tarkistaa (lupa puuttuu).
+//   Tiedostojen oletetaan silloin olevan tallessa, mutta sivut eivät näytä sitä varmana tietona.
 //   downloads = kirjaston merkinnät; jos puuttuu, ne luetaan tallennustilasta
 export async function existsMap(downloads = null) {
   const map = {};
@@ -28,6 +30,7 @@ export async function existsMap(downloads = null) {
     .filter(d => d.stored === "folder" && d.state === "complete" && d.path)
     .map(d => d.path);
   map.folderFiles = paths.length ? await folder.existingFiles(paths) : null;
+  map.unverified = paths.length > 0 && !map.folderFiles;
   return map;
 }
 
@@ -136,6 +139,8 @@ export function courseSummary(data, course, exists, now = Date.now()) {
     content,
     savedMap: saved,       // { tiedostoavain: tallennus }
     ...counts,             // total, saved (lukumäärä), unsaved, unknownFolders
+    // Opintokansiota ei voitu tarkistaa: kurssin tallennetut tiedostot ovat tallessa vain aiemman tiedon mukaan
+    unverified: Boolean(exists?.unverified) && Object.values(saved).some(d => d.stored === "folder"),
     links: items.filter(i => ["link", "video", "tool"].includes(i.kind)).length,
     collectedTabs: sections.length,
     totalTabs: Math.max((content?.tabs || []).length, sections.length),
@@ -149,6 +154,8 @@ export function courseSummary(data, course, exists, now = Date.now()) {
     // Päättynyt: loppupäivä on ohi tai Moodle näyttää kurssin menneissä (esim. suoritettu ennen loppupäivää)
     ended: course.status === "active" && !course.endHandled && ((endMs > 0 && endMs < now) || Boolean(course.moodlePast)),
     endedInMoodle: Boolean(course.moodlePast) && !(endMs > 0 && endMs < now),
+    // Opiskelija poisti kurssin näkymästä Moodlessa (Poista näkymästä), eikä ehdotukseen ole vielä vastattu
+    hiddenInMoodle: course.status === "active" && Boolean(course.moodleHidden) && !course.hiddenHandled,
     endingSoon: course.status === "active" && !course.moodlePast && endMs > now && endMs - now < ENDING_DAYS * DAY,
     daysLeft: endMs > now ? Math.ceil((endMs - now) / DAY) : 0
   };

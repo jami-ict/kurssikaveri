@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { render, bind } from "../views/courseView.js";
 import { DEFAULT_SETTINGS } from "../shared/store.js";
+import { fileKey } from "../shared/contents.js";
 
 function fixture() {
   const now = Date.now();
@@ -140,4 +141,69 @@ test("Näytä teksti omassa opintokansiossa, Näytä kansiossa Lataukset-tilassa
   html = render(ctx);
   assert.match(html, /data-kind="text" data-id="t1">Näytä kansiossa</);
   assert.doesNotMatch(html, /Obsidianissa/);
+});
+
+test("ilman opintokansion lupaa kurssisivu kertoo tallennuksen aiemman tiedon mukaan ja tarjoaa luvan antamista", () => {
+  const ctx = fixture();
+  ctx.data.settings.folderName = "Opinnot";
+  ctx.data.downloads = { d1: { id: "d1", courseId: "c1", moodleId: 12, fileKey: fileKey(10), status: "filed", state: "complete", stored: "folder", path: "Data/Alku/Luentokalvot.pdf" } };
+  let html = render(ctx);
+  assert.match(html, /<strong>1\/1<\/strong> tiedostoa tallennettu<\/span>/);
+  assert.doesNotMatch(html, /grant-folder/);
+
+  ctx.exists = { folderFiles: null, unverified: true };
+  html = render(ctx);
+  assert.match(html, /<strong>1\/1<\/strong> tiedostoa tallennettu aiemmin<\/span>/);
+  assert.match(html, /1\/1 tiedostoa tallennettu aiemmin · 1 linkkiä ja videota/);
+  assert.match(html, /ei pääse opintokansioon "Opinnot"/);
+  assert.match(html, /data-action="grant-folder">Anna lupa</);
+});
+
+// Opintokansio muistissa: kahva IndexedDB:ssä (shared/fsstore.js) ja tiedostot nimillään
+function folderWithFiles(files, t) {
+  const calls = [];
+  let permission = "prompt";
+  const dir = path => ({
+    getDirectoryHandle: async name => dir(`${path}${name}/`),
+    getFileHandle: async name => {
+      if (!(`${path}${name}` in files)) throw new DOMException("A requested file or directory could not be found.", "NotFoundError");
+      return { getFile: async () => new Blob([files[`${path}${name}`]]) };
+    }
+  });
+  const handle = Object.assign(dir(""), {
+    queryPermission: async () => permission,
+    requestPermission: async () => { calls.push("lupa"); permission = "granted"; return "granted"; }
+  });
+  const request = result => { const r = {}; setTimeout(() => { r.result = result; r.onsuccess?.(); }); return r; };
+  globalThis.indexedDB = { open: () => request({ transaction: () => ({ objectStore: () => ({ get: () => request({ handle, subdir: "" }) }) }) }) };
+  const opened = [];
+  globalThis.chrome = { tabs: { create: ({ url }) => opened.push(url) } };
+  t.after(() => { delete globalThis.indexedDB; delete globalThis.chrome; });
+  return { calls, opened };
+}
+
+test("Avaa kysyy kansioluvan painalluksesta, tarkistaa tiedostot sen jälkeen ja kertoo puuttuvasta tiedostosta suomeksi", async t => {
+  const disk = folderWithFiles({ "Data/Alku/Luentokalvot.pdf": "%PDF-1.4" }, t);
+  const ctx = fixture();
+  const messages = [];
+  let refreshed = 0;
+  Object.assign(ctx, { showMessage: (kind, text) => messages.push([kind, text]), refresh: async () => { refreshed++; } });
+  ctx.exists = { folderFiles: null, unverified: true };
+  ctx.data.downloads = {
+    d1: { id: "d1", courseId: "c1", moodleId: 12, stored: "folder", state: "complete", status: "filed", path: "Data/Alku/Luentokalvot.pdf" },
+    d2: { id: "d2", courseId: "c1", moodleId: 12, stored: "folder", state: "complete", status: "filed", path: "Data/Alku/Poistettu.pdf" }
+  };
+
+  await click(ctx, { action: "open-file", id: "d1" });
+  assert.deepEqual(disk.calls, ["lupa"], "lupa kysytään ennen tiedoston lukemista");
+  assert.equal(disk.opened.length, 1);
+  assert.match(disk.opened[0], /^blob:/);
+  assert.equal(refreshed, 1, "luvan jälkeen tallennetut tiedostot tarkistetaan uudelleen");
+  assert.deepEqual(messages, []);
+
+  ctx.exists = { folderFiles: { "Data/Alku/Luentokalvot.pdf": true, "Data/Alku/Poistettu.pdf": false }, unverified: false };
+  await click(ctx, { action: "open-file", id: "d2" });
+  assert.deepEqual(disk.calls, ["lupa"], "voimassa olevaa lupaa ei kysytä uudelleen");
+  assert.deepEqual(messages, [["error", "Tiedostoa ei löytynyt kurssikansiosta. Se on ehkä siirretty tai poistettu."]]);
+  assert.equal(refreshed, 1);
 });

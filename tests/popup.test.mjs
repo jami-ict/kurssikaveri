@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
 import { DEFAULT_SETTINGS, loadAll, saveSettings } from "../shared/store.js";
-import { backupObject, parseBackup, restoreChanges } from "../shared/backup.js";
+import { backupObject, parseBackup, restoreChanges, restoreMessage } from "../shared/backup.js";
 import { popupContext, renderPopup, moreDeadlinesText } from "../views/popupView.js";
 import { recentCitation } from "../shared/citation.js";
 import { eventTimeText } from "../shared/agenda.js";
@@ -252,4 +252,33 @@ test("popupissa ei ole erillistä Muut määräajat -korttia",()=>{
   assert.ok(!html.includes("Muut määräajat"));
   assert.ok(html.includes("pp-more"));
   assert.ok(html.includes("calendar"));
+});
+
+test("ilman opintokansion lupaa popup ei sano kurssin tiedostoja varmasti tallessa oleviksi",()=>{
+  const state=fixture();
+  state.data.settings.storage="folder"; state.permission="prompt";
+  state.data.courseContent[12]={tabs:["Alku"],sections:{Alku:{order:0,items:[{cmid:10,kind:"file",name:"Luento"}]}}};
+  state.data.downloads={d1:{id:"d1",courseId:"c1",moodleId:12,fileKey:"10",status:"filed",state:"complete",stored:"folder",path:"UI-kurssi/Alku/Luento.pdf"}};
+  state.context=popupContext(state.data,{url:"https://moodle5.samk.fi/course/view.php?id=12"});
+  state.exists={folderFiles:null,unverified:true};
+  let html=renderPopup(state);
+  assert.ok(html.includes("Anna tallennuslupa"));
+  assert.ok(html.includes("Kurssin tiedostot on tallennettu aiemmin"));
+  assert.ok(!html.includes("Kaikki tunnetut tiedostot ovat tallessa."));
+  state.permission="granted"; state.exists={folderFiles:{"UI-kurssi/Alku/Luento.pdf":true},unverified:false};
+  html=renderPopup(state);
+  assert.ok(html.includes("Kaikki tunnetut tiedostot ovat tallessa."));
+});
+
+test("Vaatii huomiota kertoo Moodlessa näkymästä poistetusta kurssista, kunnes ehdotukseen on vastattu",()=>{
+  const state=fixture();
+  state.data.courses[0].moodleHidden=true;
+  assert.match(renderPopup(state),/UI-kurssi: poistettu näkymästä Moodlessa\./);
+  state.data.courses[0].hiddenHandled=true;
+  assert.doesNotMatch(renderPopup(state),/näkymästä Moodlessa/);
+});
+
+test("palautuksen ilmoitus kertoo palautetut tiedot ja seuraavan askeleen",()=>{
+  assert.equal(restoreMessage(5,1),"Tiedot palautettiin varmuuskopiosta: 5 kurssia ja 1 oma merkintä. Paina Etsi tiedostot Moodlesta, niin Kurssikaveri hakee kurssien tiedostoluettelot ja tarkistaa, mitkä tiedostot ovat jo kansiossasi.");
+  assert.match(restoreMessage(1,0),/^Tiedot palautettiin varmuuskopiosta: 1 kurssi\. Paina/);
 });

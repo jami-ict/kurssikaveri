@@ -2,6 +2,7 @@
 //
 // Kurssi päättyi tai Moodle näyttää sen menneissä kursseissa → ehdotus siirtää päättyneisiin
 // (Siirrä päättyneisiin / Ei vielä / Tallenna kurssin puuttuvat tiedostot).
+// Opiskelija poisti kurssin näkymästä Moodlessa → sama ehdotus (Siirrä päättyneisiin / Pidä käynnissä / Tallenna).
 // Kurssi päättyy pian ja tiedostoja on tallentamatta → varoitus ja tallennuspainike.
 // Käyttö: endingCards(summaries) palauttaa HTML:n, handleEnding(el, ctx) hoitaa painallukset.
 
@@ -9,27 +10,38 @@ import { escapeHtml, ask, saveCourseFiles, saveCourseLabel, savingCourses } from
 import { formatDay } from "./status.js";
 import { moodleBase } from "./store.js";
 
-// Kurssi päättyi (ehdotus päättyneisiin) tai päättyy pian ja tiedostoja on tallentamatta.
-// summaries = [{ course, s: courseSummary(...) }]. Palauttaa HTML:n (tyhjä, jos ei ilmoitettavaa).
-export function endingCards(summaries) {
-  let html = "";
-  for (const { course, s } of summaries) {
-    if (s.ended) {
-      html += `
+// Ehdotus siirtää kurssi päättyneisiin. keep = toinen painike: [toiminto, teksti].
+function moveCard(course, s, title, question, [keepAction, keepLabel]) {
+  return `
         <div class="card">
-          <strong>${s.endedInMoodle ? `Moodle näyttää kurssin ${escapeHtml(course.name)} menneissä kursseissa.` : `${escapeHtml(course.name)} päättyi ${formatDay(course.end * 1000, true)}.`}</strong>
-          Siirretäänkö se päättyneisiin?
+          <strong>${title}</strong>
+          ${question}
           ${s.unsaved > 0 ? `<div class="muted">Kurssilla on vielä ${s.unsaved} tallentamatonta tiedostoa.</div>` : ""}
           <div class="actions">
             <button class="btn primary" data-action="complete" data-course="${course.id}">Siirrä päättyneisiin</button>
-            <button class="btn" data-action="not-yet" data-course="${course.id}">Ei vielä</button>
+            <button class="btn" data-action="${keepAction}" data-course="${course.id}">${keepLabel}</button>
             ${s.unsaved > 0 && s.content ? `<button class="btn" data-action="save-course" data-moodle="${course.moodleId}" ${savingCourses.has(course.moodleId) ? "disabled" : ""}>${saveCourseLabel(s, course.moodleId)}</button>` : ""}
           </div>
         </div>`;
+}
+
+// Kurssi päättyi tai poistettiin näkymästä Moodlessa (ehdotus päättyneisiin) tai päättyy pian ja tiedostoja on
+// tallentamatta. summaries = [{ course, s: courseSummary(...) }]. Palauttaa HTML:n (tyhjä, jos ei ilmoitettavaa).
+export function endingCards(summaries) {
+  let html = "";
+  for (const { course, s } of summaries) {
+    const name = escapeHtml(course.name);
+    if (s.ended) {
+      html += moveCard(course, s,
+        s.endedInMoodle ? `Moodle näyttää kurssin ${name} menneissä kursseissa.` : `${name} päättyi ${formatDay(course.end * 1000, true)}.`,
+        "Siirretäänkö se päättyneisiin?", ["not-yet", "Ei vielä"]);
+    } else if (s.hiddenInMoodle) {
+      html += moveCard(course, s, `Poistit kurssin ${name} näkymästä Moodlessa.`,
+        "Siirretäänkö se Kurssikaverissa päättyneisiin?", ["keep-active", "Pidä käynnissä"]);
     } else if (s.endingSoon && (s.unsaved > 0 || s.unknownFolders > 0)) {
       html += `
         <div class="card warn">
-          <strong>${escapeHtml(course.name)} päättyy ${s.daysLeft === 1 ? "huomenna" : `${s.daysLeft} päivän kuluttua`} (${formatDay(course.end * 1000, true)}).</strong>
+          <strong>${name} päättyy ${s.daysLeft === 1 ? "huomenna" : `${s.daysLeft} päivän kuluttua`} (${formatDay(course.end * 1000, true)}).</strong>
           <div>${s.unsaved ? `${s.unsaved} ${s.unsaved === 1 ? "tiedosto" : "tiedostoa"} on vielä tallentamatta. ` : ""}${s.unknownFolders ? "Osan Moodle-kansioiden sisältö selviää vasta tallennettaessa. " : ""}Kurssin materiaalit voivat poistua näkyvistä kurssin päätyttyä.</div>
           <div class="actions">
             ${s.content ? `<button class="btn primary" data-action="save-course" data-moodle="${course.moodleId}" ${savingCourses.has(course.moodleId) ? "disabled" : ""}>${saveCourseLabel(s, course.moodleId)}</button>`
@@ -47,6 +59,8 @@ export async function handleEnding(el, ctx) {
   switch (el.dataset.action) {
     case "complete": await ask("setCourseStatus", { courseId: el.dataset.course, status: "completed", endHandled: true }); return true;
     case "not-yet": await ask("setCourseStatus", { courseId: el.dataset.course, endHandled: true }); return true;
+    // Kurssi jää käyntiin. Myöhempi päättymisehdotus (loppupäivä tai Moodlen menneet) tulee silti.
+    case "keep-active": await ask("setCourseStatus", { courseId: el.dataset.course, hiddenHandled: true }); return true;
     case "open-course-moodle":
       chrome.tabs.create({ url: `${moodleBase(ctx.data.settings)}/course/view.php?id=${el.dataset.moodle}` }); return true;
     case "save-course": {

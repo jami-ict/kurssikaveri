@@ -12,7 +12,7 @@
 import { semesterFor, cleanName, newCourse, assignCourseFolder } from "../shared/rules.js";
 import { updateData, newId, moodleBase } from "../shared/store.js";
 import * as folder from "../shared/fsstore.js";
-import { escapeHtml, STATUS_LABELS, ask, baseName, isPresent, openEntry } from "../shared/ui.js";
+import { escapeHtml, noticeHtml, STATUS_LABELS, ask, baseName, isPresent, openEntry, unverifiedNotice, grantAndCheck } from "../shared/ui.js";
 import { fetchMoodleCourses, fetchMoodlePastIds, toImportRows } from "../shared/moodle.js";
 import { courseSummary, formatDay } from "../shared/status.js";
 import { KINDS, allItems } from "../shared/contents.js";
@@ -28,12 +28,13 @@ const SEARCH_LABEL = "Hae kurssimateriaaleja";
 const SEARCH_LETTERS = [...SEARCH_LABEL].map((ch, i) => `<span class="ch" style="--i:${i}">${ch}</span>`).join("");
 let openSemesters = null;   // avatut lukukaudet (Set); oletuksena uusin auki
 let termBusy = null;        // päättyneen lukukauden tiedostojen haku kesken: { key, progress }
+let termSaving = null;      // päättyneen lukukauden tiedostojen tallennus kesken: lukukauden avain
 
 export function render(ctx) {
   const { data, state } = ctx;
   const unsavedOnly = state.view === "courses-unsaved";
   const filtered = unsavedOnly || state.view === "courses-unchecked";
-  const notice = state.message ? `<div class="notice ${state.message.kind}">${escapeHtml(state.message.text)}</div>` : "";
+  const notice = noticeHtml(state.message);
   if (!filtered && (state.autoImport || state.importBusy || state.importRows || state.importError)) {
     const loading = state.autoImport || state.importBusy;
     return `
@@ -66,6 +67,8 @@ export function render(ctx) {
     </div>`;
 
   html += notice;
+  // Opintokansioon ei ole lupaa: tiedostomäärät perustuvat aiempaan tietoon (shared/status.js: existsMap)
+  if (ctx.exists?.unverified) html += unverifiedNotice(data.settings.folderName);
   if (offered) html += `<div class="notice info">Paina <strong>Etsi tiedostot Moodlesta</strong>, niin näet, mitä tiedostoja, linkkejä ja videoita kursseilla on. Tiedostot tallennat koneelle sen jälkeen erikseen.</div>`;
   if (!filtered && state.addCourseOpen) html += addForm(state);
 
@@ -155,6 +158,7 @@ function baseProgress(s, course) {
     return { done: null, text: missing + "Tiedostoja ei vielä etsitty" };
   }
   if (s.content && s.total > 0) {
+    if (s.unverified) return { done: null, text: unverifiedText(s) };
     if (s.unsaved === 0 && !s.unknownFolders) return { done: true, text: "Kaikki tiedostot koneellasi", pct: 100 };
     if (s.unsaved === 0) return { done: null, text: "Tunnetut tiedostot koneellasi · kansioiden sisältö selviää tallennettaessa" };
     return { done: false, text: `${s.saved} / ${s.total} tiedostoa koneellasi`, pct: Math.round(s.saved / s.total * 100) };
@@ -162,6 +166,12 @@ function baseProgress(s, course) {
   if (s.content && s.unknownFolders) return { done: null, text: "Kansioiden sisältö selviää tallennettaessa" };
   if (s.content) return { done: null, text: "Ei tiedostoja Moodlessa" };
   return { done: null, text: course.moodleId ? "Paina Etsi tiedostot Moodlesta, niin näet kurssin tiedostot" : "Ei yhdistetty Moodleen" };
+}
+
+// Opintokansiota ei voitu tarkistaa: tallennetut kerrotaan aiemman tiedon mukaan, ei varmana tietona
+function unverifiedText(s) {
+  const what = s.unsaved === 0 && !s.unknownFolders ? "Kaikki tiedostot" : `${s.saved} / ${s.total} tiedostoa`;
+  return `${what} tallennettu aiemmin · kansiota ei voitu tarkistaa`;
 }
 
 function courseCard({ course, s, next, color }) {
@@ -203,7 +213,7 @@ function courseTable(rows, label) {
           <span class="c3" role="cell">${tags.map(t => `<span class="tag">${escapeHtml(t.startsWith("Uusi välilehti") ? "Uusi välilehti" : t)}</span>`).join("")}</span>
           <span class="c4" role="cell">${p.done === true ? `<span class="cr-ok">${icon("check")}Kaikki</span>`
             : p.done === false ? `<span class="cr-mb"><i style="width:${p.pct}%;background:${c.dot}"></i></span><span class="cr-num">${s.saved}/${s.total}</span>`
-            : `<span class="muted">${s.materialsUnchecked ? p.text : "–"}</span>`}</span>
+            : `<span class="muted">${s.materialsUnchecked ? p.text : s.unverified ? `${s.saved}/${s.total} · ei tarkistettu` : "–"}</span>`}</span>
           <span class="c5" role="cell">${s.endingSoon ? `<span class="cr-soon">${end} · pian</span>` : end}</span>
         </button>`;
       }).join("")}
@@ -238,6 +248,7 @@ function completedGroups(rows) {
 function pastStatus(course, s) {
   if (!course.moodleId) return s.saved ? `${s.saved} ${s.saved === 1 ? "tiedosto" : "tiedostoa"}` : "";
   if (!s.collectedTabs) return "Tiedostoja ei vielä etsitty";
+  if (s.unverified && s.total) return unverifiedText(s);
   if (s.unsaved) return `${s.saved} / ${s.total} tiedostoa koneellasi`;
   if (s.unknownFolders) return "Kansioiden sisältö selviää tallennettaessa";
   return s.total ? "Kaikki tiedostot koneellasi" : "Ei tiedostoja Moodlessa";
@@ -253,14 +264,16 @@ function termActions(g) {
   const toSave = termToSave(g);
   if (!missing.length && !toSave.length) return "";
   const busy = termBusy?.key === g.key;
+  const saving = termSaving === g.key && syncBusy(); // saveCourses piirtää sivun lopuksi jo ennen kuin termSaving nollataan
   const blocked = busy || Boolean(termBusy) || syncBusy() ? "disabled" : "";
   const unsaved = toSave.reduce((sum, { s }) => sum + s.unsaved, 0);
   return `
           <div class="sem-acts">
             <div class="actions">
-              ${missing.length ? `<button class="btn${toSave.length ? "" : " primary"}" type="button" data-action="fetch-term" data-term="${escapeHtml(g.key)}" ${blocked}>${icon("refresh")}${busy ? "Etsitään…"
+              ${missing.length ? `<button class="btn${toSave.length ? "" : " primary"}${busy ? " spin" : ""}" type="button" data-action="fetch-term" data-term="${escapeHtml(g.key)}" ${blocked}>${icon("refresh")}${busy ? "Etsitään…"
                 : `Etsi tiedostot Moodlesta (${missing.length} ${missing.length === 1 ? "kurssi" : "kurssia"})`}</button>` : ""}
-              ${toSave.length ? `<button class="btn primary" type="button" data-action="save-term" data-term="${escapeHtml(g.key)}" ${blocked}>${icon("download")}Tallenna koneelle${unsaved ? ` (${unsaved})` : ""}</button>` : ""}
+              ${toSave.length ? `<button class="btn primary${saving ? " busy" : ""}" type="button" data-action="save-term" data-term="${escapeHtml(g.key)}" ${blocked}>${icon("download")}${saving ? "Tallennetaan…"
+                : `Tallenna koneelle${unsaved ? ` (${unsaved})` : ""}`}</button>` : ""}
             </div>
             <p class="muted small" aria-live="polite" data-term-progress>${busy ? escapeHtml(termBusy.progress || "Etsitään…")
               : "Päättyneiden kurssien tiedostot voivat poistua Moodlesta. Tallenna ne, joita tarvitset."}</p>
@@ -294,7 +307,7 @@ async function fetchTerm(ctx, key) {
   }
   await ctx.refresh();
   const message = listResultMessage(result);
-  if (message) ctx.showMessage(message.kind, message.text);
+  if (message) ctx.showMessage(message.kind, message.text, message);
 }
 
 function moreActions() {
@@ -461,7 +474,7 @@ function importPreview(state) {
               <td><input type="checkbox" id="imp-sel-${i}" data-row="${i}" data-field="selected" ${r.selected ? "checked" : ""} aria-label="Lisää ${escapeHtml(r.name)}"></td>
               <td>
                 <input type="text" id="imp-name-${i}" data-row="${i}" data-field="name" value="${escapeHtml(r.name)}">
-                <div class="muted small">${escapeHtml(r.fullname)}${r.hidden ? " · piilotettu Moodlessa" : ""}${r.moodlePast ? " · Moodlessa menneissä kursseissa" : ""}</div>
+                <div class="muted small">${escapeHtml(r.fullname)}${r.hidden ? " · poistettu näkymästä Moodlessa" : ""}${r.moodlePast ? " · Moodlessa menneissä kursseissa" : ""}</div>
               </td>
               <td>${escapeHtml(r.code)}</td>
               <td class="small">${r.start ? day(r.start) : "?"}–${r.end ? day(r.end) : "?"}<div class="muted small">${r.semester}</div></td>
@@ -549,12 +562,15 @@ export function bind(root, ctx) {
     switch (button.dataset.action) {
       case "complete":
       case "not-yet":
+      case "keep-active":
       case "save-course":
       case "open-course-moodle": await handleEnding(button, ctx).catch(error => ctx.showMessage("error", error.message)); break;
       case "fetch-term": await fetchTerm(ctx, button.dataset.term).catch(error => ctx.showMessage("error", error.message)); break;
       case "save-term":
+        termSaving = button.dataset.term; // painikkeeseen "Tallennetaan…" (saveCourses piirtää sivun heti alussa)
         await saveCourses(ctx, termToSave(termGroup(ctx, button.dataset.term)).map(({ course }) => course))
-          .catch(error => ctx.showMessage("error", error.message));
+          .catch(error => ctx.showMessage("error", error.message))
+          .finally(() => { termSaving = null; });
         break;
       case "refresh":
       case "save-all": await handleSync(button.dataset.action, ctx).catch(error => ctx.showMessage("error", error.message)); break;
@@ -563,11 +579,13 @@ export function bind(root, ctx) {
       case "open-url": chrome.tabs.create({ url: button.dataset.url }); break;
       case "open-file": {
         const entry = ctx.data.downloads[button.dataset.id];
-        if (entry) openEntry(entry).catch(error => ctx.showMessage("error", error.message));
+        const recheck = ctx.exists?.unverified; // lupa voi tulla tästä painalluksesta (openEntry)
+        if (entry) openEntry(entry).catch(error => ctx.showMessage("error", error.message)).finally(() => { if (recheck) ctx.refresh(); });
         break;
       }
       case "import": await runImport(ctx); break;
       case "open-login": chrome.tabs.create({ url: `${moodleBase(ctx.data.settings)}/my/` }); break;
+      case "grant-folder": await grantAndCheck(ctx).catch(error => ctx.showMessage("error", error.message)); break;
       case "import-cancel":
         state.importRows = null;
         state.importError = "";
@@ -633,6 +651,8 @@ function importCourses(rows, data) {
       folderIds.push(course.id);
     }
     data.moodleMap[row.moodleId] = course.id;
+    // Näkymästä poistetun kurssin opiskelija valitsi itse, joten siirtoa päättyneisiin ei ehdoteta heti tuonnin jälkeen
+    if (row.hidden) Object.assign(course, { moodleHidden: true, hiddenHandled: true });
     count++;
   }
   return { count, folderIds };
@@ -717,7 +737,7 @@ async function fetchOfferedLists(ctx) {
   const courses = offeredCourses(ctx);
   await ctx.refresh();
   const partial = message ? null : partialMessage(ctx, courses);
-  if (message) ctx.showMessage(message.kind, message.text);
+  if (message) ctx.showMessage(message.kind, message.text, message);
   else if (partial) ctx.showMessage(partial.kind, partial.text);
   // Tallentamattomista tiedostoista kertoo yläkulman teksti "N tiedostoa ei vielä koneellasi"
   else if (!unsavedCount(ctx)) ctx.showMessage("ok", "Tiedostot etsitty. Kaikki löydetyt tiedostot ovat jo koneellasi.");

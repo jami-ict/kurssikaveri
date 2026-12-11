@@ -26,14 +26,14 @@ export const TYPES = {
 };
 
 // Kurssin yhteenvetotiedosto. Nimi kertoo sisällön; kurssin nimi on Obsidianissa aliaksena (aliases), jotta
-// haku löytää tiedoston kurssin nimellä. Ennen 2026-11-22 nimi oli Kurssi.md (OLD_COURSE_FILE), ja se siirretään
+// haku löytää tiedoston kurssin nimellä. Vanhemmissa versioissa nimi oli Kurssi.md (OLD_COURSE_FILE), ja se siirretään
 // uuteen nimeen seuraavassa päivityksessä (shared/coursefile.js).
 export const COURSE_FILE = "Kurssin tiedot.md";
 export const OLD_COURSE_FILE = "Kurssi.md";
 export const LEGACY_CONTENTS_FILE = "Sisalto.md";
 // Kurssikaverin ylläpitämän kurssitiedoston tunniste tiedoston ominaisuuksissa (frontmatter). Ilman tunnistetta tiedosto
 // voi olla käyttäjän oma, joten se arkistoidaan ennen ylikirjoitusta (shared/coursefile.js).
-// Ennen 2026-11-22 tunniste oli tekstissä HTML-kommenttina, joka näkyi Obsidianin muokkausnäkymässä; se tunnistetaan yhä.
+// Vanhemmissa versioissa tunniste oli tekstissä HTML-kommenttina (näkyi Obsidianin muokkausnäkymässä); se tunnistetaan yhä.
 export const COURSE_PAGE_PROPERTY = "kurssikaveri: kurssisivu";
 export const LEGACY_COURSE_PAGE_MARKER = "<!-- Kurssikaveri: kurssisivu -->";
 export function isCoursePage(text) {

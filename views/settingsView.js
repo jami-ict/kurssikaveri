@@ -6,7 +6,8 @@
 // Muutokset tallentuvat heti (ei Tallenna-painiketta). Tekstikenttä tallentuu, kun kentästä poistutaan.
 
 import { updateData, withLock, loadAll, save, saveSettings, newId, DEFAULT_SETTINGS, MOODLE_URL } from "../shared/store.js";
-import { escapeHtml, grantFolderPermission, grantNote, choice, ORGANIZE_LABELS, obsidianUrl, ask } from "../shared/ui.js";
+import { escapeHtml, grantFolderPermission, grantNote, choice, ORGANIZE_LABELS, obsidianUrl, ask, backupStatus } from "../shared/ui.js";
+import { whenText } from "../shared/barState.js";
 import { semesterFor } from "../shared/rules.js";
 import { thesisCourse, addThesis, thesisContent, removeQuestion, removeThesis } from "../shared/thesis.js";
 import { icon } from "../shared/icons.js";
@@ -283,10 +284,18 @@ export function render(ctx) {
 
   const obsidian = obsidianSettings(s, Boolean(ctx.data.contentsMeta?._index));
 
+  // Varmuuskopion tila (background.js: writeBackup): odottavat muutokset ja viimeisin onnistunut kopio
+  const backup = backupStatus(ctx.data);
+  const backupText = [
+    backup.waiting === "permission" ? "Uusimmat muutokset odottavat kopiointia, koska Kurssikaverilla ei ole lupaa opintokansioon." : "",
+    backup.waiting === "error" ? `Viimeisin kopiointi epäonnistui: ${escapeHtml(backup.error)} Uusimmat muutokset ovat vain tässä selaimessa.` : "",
+    backup.time ? `Viimeksi kopioitu ${whenText(backup.time)}.` : ""
+  ].filter(Boolean).join(" ");
   const tiedot = `
     ${row("Missä tiedot ovat", inFolder
-      ? `Kurssit, omat merkinnät ja asetukset ovat tämän selaimen muistissa, ja ne kopioidaan talteen opintokansioon (<span class="path">${BACKUP_PATH}</span>). Kurssikaveri ottaa yhteyttä ainoastaan Moodleen.`
-      : "Kurssit, omat merkinnät ja asetukset ovat vain tämän selaimen muistissa. Kurssikaveri ottaa yhteyttä ainoastaan Moodleen.", "")}
+      ? `Kurssit, omat merkinnät ja asetukset ovat tämän selaimen muistissa, ja ne kopioidaan talteen opintokansioon (<span class="path">${BACKUP_PATH}</span>).${backupText ? ` ${backupText}` : ""} Kurssikaveri ottaa yhteyttä ainoastaan Moodleen.`
+      : "Kurssit, omat merkinnät ja asetukset ovat vain tämän selaimen muistissa. Kurssikaveri ottaa yhteyttä ainoastaan Moodleen.",
+      inFolder && backup.waiting === "permission" ? `<button class="btn2" type="button" data-action="grant">Anna lupa</button>` : "")}
     ${row("Palauta oletusasetukset", "Ulkoasu, materiaalien järjestys, ilmoitukset ja Moodle-palkki palaavat oletuksiin. Tallennuspaikka, Obsidian-holvi, kurssit ja omat värimaailmat säilyvät.", `<button class="btn2" type="button" data-action="defaults">Palauta</button>`)}
     ${row("Poista kaikki Kurssikaverin tiedot", "Kurssit, omat merkinnät ja asetukset poistetaan, myös opintokansioon talteen kirjoitetut. Tallennetut tiedostot jäävät koneellesi.",
       confirmClear
@@ -301,7 +310,7 @@ export function render(ctx) {
     ["moodle", "Moodle", "link", `${hostOf(MOODLE_URL)} · palkki ${s.moodleButtons !== false ? "päällä" : "pois"}`, moodle],
     ["ulkoasu", "Ulkoasu", "sun", `${THEME_LABELS[s.theme] || THEME_LABELS.system} · ${getSkin(s).name}`, ulkoasu],
     ["obsidian", "Obsidian", "page", obsidianSummary(s), obsidian],
-    ["tiedot", "Tiedot", "file", "Oletusasetukset ja tietojen poisto", tiedot]
+    ["tiedot", "Tiedot", "file", `${inFolder && backup.waiting ? "Varmuuskopio odottaa · " : ""}Oletusasetukset ja tietojen poisto`, tiedot]
   ];
 
   return `

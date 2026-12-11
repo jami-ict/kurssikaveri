@@ -230,8 +230,14 @@ a.backbtn { text-decoration: none; margin-bottom: 12px; }
   padding: 14px;
   margin-bottom: var(--space-3);
 }
-.card.warn { border-left: 4px solid var(--warn); }
-.card.danger { border-left: 4px solid var(--danger); }
+/* Varoitus- ja virhekortit: ohut reunus ja otsikko huomio- tai virhevärillä (ei pelkkää vasenta reunaviivaa) */
+.card.warn { border: 1px solid var(--warn); }
+.card.warn > strong { color: var(--warn); }
+/* Toiminnan estävä ilmoitus (esim. opintokansion lupa puuttuu, tallennus ei onnistu): koko kortti huomiovärillä */
+.card.critical { background: var(--warn-soft); border: 1px solid var(--warn); }
+.card.critical > strong { color: var(--warn); }
+.card.critical .muted { color: var(--text); }
+.card.danger { border: 1px solid var(--danger); }
 .card.highlight { box-shadow: 0 0 0 2px var(--accent); }
 .card-title { margin: 0 0 var(--space-2); font-size: 15px; }
 
@@ -265,8 +271,8 @@ a.backbtn { text-decoration: none; margin-bottom: 12px; }
 .notice.error { background: var(--danger-soft); color: var(--danger); }
 .notice.info { background: var(--accent-soft); color: var(--text); }
 .notice.ok { background: var(--ok-soft); color: var(--ok); }
-/* Käyttäjän pitää tehdä jotain (esim. kansion lupa jäi antamatta): huomioväri, reunus ja lihavoitu otsikko */
-.notice.warn { background: var(--warn-soft); color: var(--text); border-left: 4px solid var(--warn); }
+/* Käyttäjän pitää tehdä jotain (esim. kansion lupa jäi antamatta): huomiovärinen tausta ja reunus, lihavoitu otsikko */
+.notice.warn { background: var(--warn-soft); color: var(--text); border: 1px solid var(--warn); }
 .notice-title { display: flex; align-items: center; gap: 8px; font-weight: 700; margin-bottom: 2px; }
 .notice.warn .notice-title { color: var(--warn); }
 .notice-title .icon { flex: none; width: 18px; height: 18px; }
@@ -434,7 +440,7 @@ body.selection-window { width: auto; }
   display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
 .sync-r:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
 .sync-r .icon { width: 20px; height: 20px; }
-.sync-r.spin .icon, .sync-s.spin .icon { animation: kk-spin 1s linear infinite; }
+.sync-r.spin .icon, .sync-s.spin .icon, .btn.spin .icon { animation: kk-spin 1s linear infinite; }
 .sync-r:disabled { cursor: default; }
 .sync-s { display: inline-flex; align-items: center; gap: 8px; min-height: 42px; padding: 0 18px 0 14px; border-radius: 999px; border: 0;
   background: var(--accent); color: var(--on-accent); font: inherit; font-weight: 700; font-size: 14px; cursor: pointer; white-space: nowrap;
@@ -443,15 +449,18 @@ body.selection-window { width: auto; }
 .sync-s:disabled { opacity: .7; cursor: default; }
 @keyframes kk-grow { from { max-width: 0; opacity: 0; padding-left: 0; padding-right: 0; } to { max-width: 260px; opacity: 1; } }
 @keyframes kk-spin { to { transform: rotate(-360deg); } } /* vastapäivään, kuten päivityskuvakkeen nuolet */
-/* Tallennus kesken: latauskuvakkeen nuoli valuu alas viivaan ja katoaa (viiva = viimeinen polku pysyy paikallaan) */
-.sync-s.busy .icon path:not(:last-child) { animation: kk-drop 1.1s ease-in infinite; }
+/* Tallennus kesken: sivu piirretään uudelleen 2 s välein (library.js), ja liukuminen alkaisi joka kerta alusta.
+   Painike on jo näkyvissä, joten se ei liu'u. */
+.sync-s.busy { animation: none; }
+/* Latauskuvakkeen nuoli valuu alas viivaan ja katoaa (viiva = viimeinen polku pysyy paikallaan) */
+.sync-s.busy .icon path:not(:last-child), .btn.busy .icon path:not(:last-child) { animation: kk-drop 1.1s ease-in infinite; }
 @keyframes kk-drop {
   0% { transform: translateY(-7px); opacity: 0; }
   25% { opacity: 1; }
   70% { transform: translateY(2px); opacity: 1; }
   100% { transform: translateY(4px); opacity: 0; }
 }
-@media (prefers-reduced-motion: reduce) { .sync-s, .sync-r.spin .icon, .sync-s.spin .icon, .sync-s.busy .icon path { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .sync-s, .sync-r.spin .icon, .sync-s.spin .icon, .btn.spin .icon, .sync-s.busy .icon path, .btn.busy .icon path { animation: none; } }
 
 /* Kansio logon tapaan: takalevy + korva, etulevy hieman alempana. Väri annetaan muuttujalla --c. */
 .fld { --tab-color: color-mix(in srgb, var(--c) 80%, var(--fold-mix)); position: relative; display: flex; flex-direction: column; padding-top: 27px; color: inherit; }
@@ -475,8 +484,11 @@ body.selection-window { width: auto; }
 .btn-hero:hover { background: var(--accent-hover); }
 .hero.soon .btn-hero { background: var(--on-warn); color: var(--warn); }
 
-/* Pikkukalenteri: päivä täytetään kurssin värillä, useampi = +N, osoitin näyttää kaikki */
-.minical { display: block; text-decoration: none; color: inherit; margin: -12px; padding: 12px; border-radius: 20px; transition: background .15s; }
+/* Pikkukalenteri: päivä täytetään kurssin värillä, useampi = +N, osoitin näyttää kaikki.
+   Osoittimen tausta on samoissa reunoissa kuin viereinen kortti: ylhäällä sama tila kielekkeelle kuin .fld-kansiolla,
+   ja tausta venyy rivin alareunaan asti. */
+.mini { display: flex; flex-direction: column; padding-top: 27px; }
+.minical { flex: 1; display: block; text-decoration: none; color: inherit; padding: 12px; border-radius: 18px; transition: background .15s; }
 .minical:hover { background: var(--surface); }
 .minical:hover .mini-title { color: var(--accent); }
 .minical:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -526,6 +538,7 @@ body.selection-window { width: auto; }
 
 @media (max-width: 980px) {
   .h-top { grid-template-columns: 1fr; }
+  .mini { padding-top: 0; } /* kalenteri kortin alla: kielekkeen tilaa ei tarvita */
   .drow { grid-template-columns: 90px minmax(0, 1fr) 70px; row-gap: 2px; }
   .drow .dr-s { display: none; }
   .drow .dr-t { grid-column: 2; grid-row: 1; }
@@ -737,7 +750,9 @@ body.selection-window { width: auto; }
 .cr-search .input:focus ~ .label .ch, .cr-search .input:not(:placeholder-shown) ~ .label .ch { transform: translateY(-22px); font-size: 12px; }
 #course-search-help { display: block; margin-top: 6px; font-size: var(--text-sm); }
 .cr-refresh { justify-self: end; max-width: 100%; min-width: 0; }
-.cr-refresh .sync-wrap { display: flex; justify-content: flex-end; max-width: 100%; }
+/* Tilateksti, joka ei mahdu painikkeiden viereen (esim. pitkä tallennuksen eteneminen), siirtyy omalle rivilleen
+   painikkeiden alle (wrap-reverse) eikä kutista painiketta. */
+.cr-refresh .sync-wrap { display: flex; flex-wrap: wrap-reverse; justify-content: flex-end; max-width: 100%; row-gap: 4px; }
 .cr-refresh .sync-wrap .muted { text-align: right; overflow-wrap: anywhere; }
 .cr-refresh .sync-wrap .muted:empty { display: none; }
 .cr-refresh .sync { min-width: 0; max-width: 100%; }

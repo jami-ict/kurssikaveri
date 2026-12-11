@@ -7,7 +7,7 @@ import { COURSE_PAGE_PROPERTY, LEGACY_COURSE_PAGE_MARKER, isCoursePage, COURSE_F
 import { contentsMarkdown, relativeToCourse, fileKey } from "../shared/contents.js";
 import { kindOf, moodleVideoFile, VIDEO_FILE_TYPES, isVideoItem, isVideoName } from "../shared/coursePage.js";
 import { saveCourseText, savePageLabel, videoProgressText } from "../shared/barState.js";
-import { fileCounts, isPresent, savedEntries } from "../shared/status.js";
+import { fileCounts, isPresent, savedEntries, existsMap, courseSummary } from "../shared/status.js";
 import { loadAll, newId } from "../shared/store.js";
 import { overviewMarkdown } from "../shared/overview.js";
 import { writeCoursePage } from "../shared/coursefile.js";
@@ -620,4 +620,23 @@ test("videolatauksen etenemisteksti näyttää megatavut ja prosentin", () => {
   assert.equal(videoProgressText({ name: "IOT.mp4", loaded: 1.5 * 1048576 }), "IOT.mp4 · 1,5 Mt ladattu");
   assert.equal(videoProgressText({ name: "IOT.mp4", loaded: 84 * 1048576, total: 512 * 1048576 }), "IOT.mp4 · 84 / 512 Mt ladattu (16 %)");
   assert.equal(videoProgressText({ name: "a.mp4", loaded: 10, total: 10 }), "a.mp4 · 0,0 / 0,0 Mt ladattu (99 %)");
+});
+
+test("opintokansiota ei voitu tarkistaa: tallennetut säilyvät aiemman tiedon mukaan, mutta merkitään tarkistamattomiksi", async t => {
+  globalThis.chrome = { downloads: { search: async () => [] } };
+  t.after(() => { delete globalThis.chrome; });
+  const saved = { id: "d1", moodleId: 12, fileKey: fileKey(10), status: "filed", state: "complete", stored: "folder", path: "Data/Alku/Luento.pdf" };
+  const map = await existsMap({ d1: saved });
+  assert.equal(map.folderFiles, null);
+  assert.equal(map.unverified, true);
+  assert.equal(isPresent(saved, map), true, "aiempi tallennustieto säilyy, joten tiedostoja ei ladata uudelleen");
+  assert.equal((await existsMap({})).unverified, false, "ilman tallennettuja tiedostoja tarkistettavaa ei ole");
+
+  const d = data();
+  d.courseContent[12] = { tabs: ["Alku"], sections: { Alku: { order: 0, items: [{ cmid: 10, kind: "file", name: "Luento" }] } } };
+  d.downloads = { d1: saved };
+  assert.equal(courseSummary(d, d.courses[0], map, now).unverified, true);
+  assert.equal(courseSummary(d, d.courses[0], { folderFiles: { [saved.path]: true }, unverified: false }, now).unverified, false);
+  d.downloads = {};
+  assert.equal(courseSummary(d, d.courses[0], map, now).unverified, false, "kurssilla ei ole tallennettuja tiedostoja");
 });

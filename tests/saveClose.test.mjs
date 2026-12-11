@@ -5,6 +5,7 @@ import vm from "node:vm";
 import { readFile } from "node:fs/promises";
 import { createSaveClose, SAVE_CLOSE_DELAY } from "../shared/saveClose.js";
 import { recentCitation, citationParts } from "../shared/citation.js";
+import { draftSource, draftLocation } from "../views/citationFields.js";
 import { parseTags } from "../shared/rules.js";
 import { courseSaveNotice } from "../shared/ui.js";
 
@@ -25,7 +26,21 @@ test("kuittaus näkyy 1,5 sekuntia ja sulkemisen voi perua",()=>{
   close.start(); close.start(); assert.equal(time.pending,1);
 });
 
-const sources={popup:await readFile(new URL('../popup.js',import.meta.url),'utf8'),selection:await readFile(new URL('../selection.js',import.meta.url),'utf8')};
+const sources = {
+  popup: await readFile(new URL("../popup.js", import.meta.url), "utf8"),
+  selection: await readFile(new URL("../selection.js", import.meta.url), "utf8")
+};
+
+// Sivun skripti ajetaan testissä ilman import-rivejä (niiden tilalle tulee sandbox) ja ilman tiedoston lopussa
+// olevaa käynnistyskoodia "(async () => { … })()". Jos käynnistyskohtaa ei löydy, testi pysähtyy heti:
+// muuten käynnistyskoodi ajettaisiin huomaamatta mukana.
+function pageScript(kind) {
+  const source = sources[kind];
+  const starts = [...source.matchAll(/^\(async\s*\(\)\s*=>\s*\{/gm)];
+  if (!starts.length) throw new Error(`${kind}.js: käynnistyskohtaa "(async () => {" ei löytynyt rivin alusta.`);
+  return source.slice(0, starts.at(-1).index).replace(/^import\s[^;]*;[ \t]*\r?\n/gm, "");
+}
+
 function controller(kind,options={}) {
   const time=clock(), events={}, docEvents={};
   const data={settings:{storage:'folder',onboarded:true},courses:[{id:'c1',moodleId:12,name:'Backend'}],bookmarks:[],savedTexts:[],viewPrefs:{},downloads:{}};
@@ -34,7 +49,7 @@ function controller(kind,options={}) {
   const dialog={open:false,showModal(){this.open=true;}};
   const elements={'content':content,'sel-preview':dialog,'sel-preview-title':{},'sel-preview-meta':{},'sel-preview-body':{focus:()=>{}}};
   const context=options.context || {kind:'bookmark'};
-  const sandbox=vm.createContext({recentCitation,citationParts,createSaveClose,SAVE_CLOSE_DELAY,courseSaveNotice,watchVideoProgress:()=>()=>{},window:time,setTimeout:time.setTimeout,clearTimeout:time.clearTimeout,Date,parseTags,MAX_TAGS:10,usedTags:()=>[],
+  const sandbox=vm.createContext({recentCitation,citationParts,draftSource,draftLocation,createSaveClose,SAVE_CLOSE_DELAY,courseSaveNotice,watchVideoProgress:()=>()=>{},window:time,setTimeout:time.setTimeout,clearTimeout:time.clearTimeout,Date,parseTags,MAX_TAGS:10,usedTags:()=>[],
     document:{activeElement:null,getElementById:id=>elements[id] || null,querySelectorAll:()=>[],addEventListener:(name,fn)=>{docEvents[name]=fn;}},
     navigator:{clipboard:{writeText:async text=>{if(options.clipboardError) throw Error(); options.copied=text;}}},
     updateData:async (_,change)=>Object.assign(data,change(data)),
@@ -49,8 +64,7 @@ function controller(kind,options={}) {
     chrome:{scripting:{executeScript:async request=>request.files ? [{result:{title:'Sivu',markdown:'Koko sivu'}}] : []},
       storage:{onChanged:{addListener:()=>{}},session:{get:async()=>({}),remove:async()=>{}}}}
   });
-  const source=sources[kind];
-  vm.runInContext(source.slice(0,source.lastIndexOf('(async()=>{')).replace(/^import .*;\r?\n/gm,''),sandbox);
+  vm.runInContext(pageScript(kind), sandbox);
   if(kind==='popup') vm.runInContext(`data=fixture; tab={id:1,url:'https://example.org',title:'Artikkeli'}; context=fixtureContext; draft={url:tab.url,tabId:1,title:tab.title,courseId:'c1',note:'',clip:${Boolean(options.clip)}};`,Object.assign(sandbox,{fixture:data,fixtureContext:context}));
   else vm.runInContext("data=fixture; selection={url:'https://example.org',title:'Artikkeli',markdown:'Teksti',text:'Teksti',time:1}; draft.courseId='c1';",Object.assign(sandbox,{fixture:data}));
   return {time,dialog,api:sandbox,events,docEvents,
@@ -81,6 +95,61 @@ test("valinnan kopiointi alkaa jo Tallenna-painalluksesta, ennen kuin tallennus 
   assert.equal(options.copied,"Teksti");
   finish(); await saving;
   assert.equal(vm.runInContext("saved.copyError",c.api),false);
+});
+
+// Ensimmäinen kopio muodostaa viitteen lomakkeen tiedoista (draftSource, draftLocation), uusintakopio taas
+// taustaskriptin palauttamasta viitteestä. Siksi ensimmäisen kopion viite tarkistetaan erikseen.
+// Lähdelomake täytetään sivun metatiedoista. Aiemmin tallennetun lähteen tiedot ovat etusijalla.
+test("lähdelomake täytetään sivun tiedoista, ja tallennettu lähde on etusijalla", () => {
+  const c = controller("selection", { data: { publications: {
+    p1: { title: "Tallennettu", authors: ["Laitos"], type: "web", date: "", url: "https://example.org/t", publisher: "", changing: true }
+  } } });
+  c.api.meta = {
+    referenceType: "NewsArticle", published: "2025-03-01T10:00:00+02:00", modified: "2025-04-01",
+    citationAuthors: ["Meikäläinen, Matti", "https://example.org/profiili", "Meikäläinen, Matti"],
+    doi: "https://doi.org/10.1234/abc", publisher: "", site: "Sivusto"
+  };
+  const form = () => JSON.parse(vm.runInContext("selection.meta = meta; JSON.stringify(draft)", c.api));
+
+  vm.runInContext("selection.meta = meta; selectPublication()", c.api);
+  const fromPage = form();
+  assert.equal(fromPage.refType, "news");
+  assert.equal(fromPage.refAuthors, "Meikäläinen, Matti");
+  assert.equal(fromPage.refDate, "2025-03-01");
+  assert.equal(fromPage.refUrl, "https://doi.org/10.1234/abc");
+  assert.equal(fromPage.refPublisher, "");
+  assert.equal(fromPage.refChanging, false);
+  assert.match(fromPage.refAccessed, /^\d{4}-\d\d-\d\d$/);
+
+  vm.runInContext("selectPublication('p1')", c.api);
+  const stored = form();
+  assert.deepEqual([stored.refId, stored.refTitle, stored.refType, stored.refAuthors, stored.refDate, stored.refUrl, stored.refChanging],
+    ["p1", "Tallennettu", "web", "Laitos", "", "https://example.org/t", true]);
+
+  // Verkkosivulle päivityspäivä; ilman DOI-tunnistetta viitteen osoite on sivun oma osoite.
+  c.api.meta = { referenceType: "WebPage", published: "2020-01-01", modified: "2025-04-01", authors: ["Kirjoittaja"], site: "Sivusto" };
+  vm.runInContext("selection.meta = meta; selectPublication()", c.api);
+  const web = form();
+  assert.deepEqual([web.refType, web.refDate, web.refUrl, web.refAuthors, web.refPublisher],
+    ["web", "2025-04-01", "https://example.org", "Kirjoittaja", "Sivusto"]);
+});
+
+test("viitteellinen kopio sisältää tekstiviittauksen jo ennen kuin tallennus valmistuu", async () => {
+  let finish;
+  const options = { wait: new Promise(resolve => { finish = resolve; }) };
+  const c = controller("selection", options);
+  // Lomake: raportti, yksi yhteisötekijä ja viitattu sivu 8. draft on sivun skriptin let-muuttuja, joten se
+  // täytetään sandboxin sisällä.
+  c.api.fields = {
+    withCitation: true, refId: "", refType: "report", refTitle: "Ohje", refAuthors: "Testilaitos",
+    refDate: "2025", refPublisher: "", refUrl: "https://example.org/ohje.pdf",
+    refAccessed: "2026-12-05", refChanging: false, refLocation: "8"
+  };
+  vm.runInContext("Object.assign(draft, fields)", c.api);
+  const saving = c.run();
+  assert.equal(options.copied, "Teksti (Testilaitos, 2025, s. 8)");
+  finish();
+  await saving;
 });
 
 test("viitteen kopiointi kuittaa vain onnistumisen ja vapauttaa määräaikakortin myös seuraavalla avauksella",async()=>{
@@ -131,6 +200,16 @@ test("sulkemista ei aloiteta kesken tallennuksen",async()=>{
     const c=controller(kind,{wait}); const saving=c.run();
     await Promise.resolve(); c.time.tick(10000); assert.equal(c.time.closed,0);
     finish(); await saving; c.time.tick(1500); assert.equal(c.time.closed,1);
+  }
+});
+
+test("epäonnistunut tekstitallennus kertoo, että teksti on jo leikepöydällä", async () => {
+  for (const clipboardError of [false, true]) {
+    const c = controller("selection", { fail: true, clipboardError });
+    await c.run();
+    const error = vm.runInContext("error", c.api);
+    assert.match(error, /^Tallennusvirhe/);
+    assert.equal(error.endsWith(" Teksti kopioitiin leikepöydälle."), !clipboardError);
   }
 });
 

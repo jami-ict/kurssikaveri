@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DEFAULT_SETTINGS, MOODLE_URL } from "../shared/store.js";
+import { fileKey } from "../shared/contents.js";
 import { handleSync, partialMessage, fetchMaterialLists } from "../shared/syncbar.js";
 import { bind, render } from "../views/coursesView.js";
 import { render as renderHome } from "../views/homeView.js";
@@ -25,7 +26,7 @@ function fixture(t, moodleCourses = [], { signedIn = true, pastCourses = [] } = 
     data, state, exists: {},
     render() { this.html = render(this); },
     async refresh() { this.render(); },
-    showMessage(kind, text) { state.message = { kind, text }; this.render(); }
+    showMessage(kind, text, { login = false } = {}) { state.message = login ? { kind, text, login } : { kind, text }; this.render(); }
   };
   globalThis.chrome = {
     storage: { local: { get: async () => structuredClone(data), set: async changes => Object.assign(data, changes) } },
@@ -179,6 +180,44 @@ test("Kurssit-sivun päivitys hakee materiaaliluettelon ja säilyttää haun sek
   assert.equal(ctx.data.viewPrefs.coursesLayout, "list");
 });
 
+test("vanhentunut Moodle-istunto: Päivitä ei hae kurssisivuja vaan kehottaa kirjautumaan", async t => {
+  const { ctx, click, sent, opened } = fixture(t);
+  ctx.data.courses.push({ id: "one", moodleId: 32, name: "Anatomia", status: "active" },
+    { id: "two", moodleId: 33, name: "Fysiologia", status: "active" });
+  globalThis.document = { querySelector: () => null };
+  t.after(() => { delete globalThis.document; });
+  const pages = [];
+  t.mock.method(globalThis, "fetch", async url => { pages.push(url); throw new TypeError("Failed to fetch"); });
+  t.mock.method(chrome.runtime, "sendMessage", async message => {
+    sent.push(message);
+    return message.action === "refreshMoodle" ? { ok: true, result: { login: true, error: "Et ole kirjautunut Moodleen." } } : { ok: true };
+  });
+  await click("refresh");
+  assert.deepEqual(sent.map(message => message.action), ["refreshMoodle"]);
+  assert.equal(pages.length, 0, "kurssisivuja ei haettu");
+  assert.equal(ctx.state.message.kind, "info", "ei punaista virheilmoitusta");
+  assert.match(ctx.state.message.text, /^Moodle on kirjautunut ulos, joten kurssitietoja ei päivitetty\. Aiemmin haetut tiedot ovat tallella\./);
+  assert.doesNotMatch(ctx.state.message.text, /verkkoyhteys|Anatomia/);
+  assert.match(ctx.html, /<div class="notice info">Moodle on kirjautunut ulos[^<]*<button class="link" type="button" data-action="open-login">Avaa Moodle ja kirjaudu<\/button><\/div>/);
+  await click("open-login");
+  assert.deepEqual(opened, [`${MOODLE_URL}/my/`]);
+});
+
+test("Tänään-sivulla kirjautumiskehotus näkyy kerran, vaikka myös määräajat jäivät hakematta", t => {
+  const { ctx } = fixture(t);
+  ctx.data.settings.onboarded = true;
+  ctx.data.settings.showHomeCalendar = false;
+  ctx.state.message = { kind: "info", text: "Moodle on kirjautunut ulos, joten kurssitietoja ei päivitetty.", login: true };
+  ctx.data.deadlines.error = "login";
+  let html = renderHome(ctx);
+  assert.equal((html.match(/Avaa Moodle ja kirjaudu/g) || []).length, 1);
+  assert.match(html, /joten määräaikoja ei voitu päivittää/);
+  ctx.data.deadlines.error = "";
+  html = renderHome(ctx);
+  assert.equal((html.match(/Avaa Moodle ja kirjaudu/g) || []).length, 1);
+  assert.match(html, /data-action="open-login">Avaa Moodle ja kirjaudu/);
+});
+
 test("Kurssien näkymän voi valita Ulkoasu-asetuksissa ja valinta näkyy Kurssit-sivulla", async t => {
   const { ctx } = fixture(t);
   ctx.data.settings.storage = "downloads";
@@ -282,6 +321,35 @@ test("Moodlen menneisiin siirtynyt kurssi ehdotetaan päättyneisiin myös Kurss
   assert.ok(view.sent.some(message => message.action === "setCourseStatus" && message.status === "completed"));
 });
 
+test("Moodlessa näkymästä poistettu kurssi ehdotetaan päättyneisiin Kurssit- ja Tänään-sivulla", async t => {
+  const view = fixture(t);
+  const { ctx } = view;
+  ctx.data.settings.onboarded = true;
+  const ended = Math.floor(Date.now() / 1000) - 10 * 86400;
+  ctx.data.courses.push(
+    { id: "opas", name: "Opiskelijan opas", moodleId: 50, status: "active", moodleHidden: true },
+    // Päättynyt ja näkymästä poistettu: vain päättymisehdotus, ei kahta korttia samasta kurssista
+    { id: "eng", name: "Englanti", moodleId: 51, status: "active", end: ended, moodleHidden: true });
+  ctx.state.view = "courses"; ctx.render();
+  assert.match(ctx.html, /Poistit kurssin Opiskelijan opas näkymästä Moodlessa\.<\/strong>\s*Siirretäänkö se Kurssikaverissa päättyneisiin\?[\s\S]*?data-action="complete" data-course="opas">Siirrä päättyneisiin[\s\S]*?data-action="keep-active" data-course="opas">Pidä käynnissä[\s\S]*?<h2>Käynnissä<\/h2>/);
+  assert.match(ctx.html, /Englanti päättyi/);
+  assert.doesNotMatch(ctx.html, /Poistit kurssin Englanti/);
+  const home = renderHome(ctx);
+  assert.match(home, /Poistit kurssin Opiskelijan opas näkymästä Moodlessa[\s\S]*?data-action="keep-active"/);
+  assert.doesNotMatch(home, /Poistit kurssin Englanti/);
+
+  await view.click("keep-active");
+  const message = view.sent.find(m => m.action === "setCourseStatus");
+  assert.equal(message.hiddenHandled, true);
+  assert.equal(message.status, undefined, "Pidä käynnissä ei muuta tilaa");
+  assert.equal(message.endHandled, undefined, "eikä estä myöhempää päättymisehdotusta");
+
+  ctx.data.courses[0].hiddenHandled = true;
+  ctx.render();
+  assert.doesNotMatch(ctx.html, /Poistit kurssin/);
+  assert.doesNotMatch(renderHome(ctx), /Poistit kurssin/);
+});
+
 test("haun jälkeen tallennuspainikkeen vieressä kerrotaan, että tiedostot ovat vielä tallentamatta", async t => {
   const view = fixture(t);
   const { ctx } = view;
@@ -333,6 +401,30 @@ test("Moodlen menneissä oleva kurssi tulee tuontiin Päättynyt-tilassa, vaikka
   assert.equal(view.ctx.data.courses.find(course => course.moodleId === 22).moodlePast, false);
 });
 
+test("tuonti ei valitse Moodlessa näkymästä poistettua kurssia valmiiksi, mutta sen voi valita itse", async t => {
+  const start = Math.floor(Date.now() / 1000) - 900 * 86400;
+  const view = fixture(t, [
+    { id: 11, fullname: "Anatomia", shortname: "ANA" },
+    { id: 50, fullname: "Opiskelijan opas", shortname: "opas", startdate: start, enddate: 0, hidden: true }
+  ]);
+  await view.click("import");
+  const html = view.ctx.html;
+  assert.match(html, /Opiskelijan opas · poistettu näkymästä Moodlessa/);
+  assert.doesNotMatch(html, /piilotettu Moodlessa/);
+  assert.match(html, /id="imp-sel-0"[^>]* checked/);
+  assert.doesNotMatch(html, /id="imp-sel-1"[^>]* checked/);
+  assert.match(html, /Lisää valitut kurssit \(1\)/);
+
+  view.select(1, true);
+  await view.click("import-confirm");
+  const opas = view.ctx.data.courses.find(course => course.moodleId === 50);
+  assert.equal(opas.status, "active");
+  assert.deepEqual([opas.moodleHidden, opas.hiddenHandled], [true, true]);
+  view.ctx.state.view = "courses"; view.ctx.render();
+  assert.match(view.ctx.html, /<h2>Käynnissä<\/h2>/);
+  assert.doesNotMatch(view.ctx.html, /Poistit kurssin/, "itse valitusta kurssista ei kysytä heti tuonnin jälkeen");
+});
+
 test("päättyneen lukukauden kursseilla on omat Etsi- ja Tallenna-painikkeet, jotka koskevat vain niitä", async t => {
   const view = fixture(t);
   const { ctx } = view;
@@ -354,13 +446,17 @@ test("päättyneen lukukauden kursseilla on omat Etsi- ja Tallenna-painikkeet, j
   assert.match(past, /data-action="save-term"[^>]*>[\s\S]*?Tallenna koneelle \(1\)/);
 
   const saved = [];
+  let during = "";
   t.mock.method(chrome.runtime, "sendMessage", async message => {
     saved.push(message.moodleId);
+    during = ctx.html; // tallennus kesken: painike kertoo sen ja latauskuvake liikkuu (luokka busy)
     return { ok: true, result: { done: 1, total: 1, waiting: 0, failed: [] } };
   });
   const term = past.match(/data-action="save-term" data-term="([^"]+)"/)[1];
   await view.events.get("click")({ target: { closest: () => ({ dataset: { action: "save-term", term } }) } });
   assert.deepEqual(saved, [71], "vain lukukauden kurssi, ei käynnissä olevaa Backendiä");
+  assert.match(during, /class="btn primary busy" type="button" data-action="save-term"[^>]*>[\s\S]*?Tallennetaan…/);
+  assert.doesNotMatch(ctx.html, /class="btn primary busy"/, "tallennuksen jälkeen painike palaa ennalleen");
 });
 
 test("tallennuksen aikana painikkeen vieressä näkyy eteneminen megatavuina eikä toista Tallennetaan-tekstiä", async t => {
@@ -393,6 +489,30 @@ test("tallennuksen aikana painikkeen vieressä näkyy eteneminen megatavuina eik
   });
   await saveCourses(ctx, [course]);
   assert.match(during, /data-sync-status>5,0 Mt tallennettu · 1 \/ 2 tiedostoa</);
-  assert.equal(live, "89 Mt tallennettu · 1 / 2 tiedostoa · Luento 2.mp4 84 / 158 Mt");
+  assert.equal(live, "89 Mt tallennettu · 1 / 2 tiedostoa · video 84 / 158 Mt");
   assert.equal(ctx.state.slowRedraw, false, "harvennettu piirto päättyy tallennuksen jälkeen");
+});
+
+test("ilman opintokansion lupaa Kurssit-sivu ei väitä tiedostoja koneella oleviksi ja tarjoaa luvan antamista", t => {
+  const { ctx } = fixture(t);
+  ctx.data.settings.folderName = "Opinnot";
+  ctx.data.courses.push({ id: "k1", moodleId: 50, name: "Opiskelijan opas", status: "active" });
+  ctx.data.courseContent[50] = { tabs: ["Yleistä"], sections: { Yleistä: { order: 0, items: [{ cmid: 601, kind: "file", name: "Opiskelijan ohje" }] } } };
+  ctx.data.downloads = { d1: { id: "d1", courseId: "k1", moodleId: 50, fileKey: fileKey(601), status: "filed", state: "complete", stored: "folder", path: "Opiskelijan opas/Yleistä/Opiskelijan-ohje.pdf" } };
+
+  ctx.render();
+  assert.match(ctx.html, /Kaikki tiedostot koneellasi/);
+  assert.doesNotMatch(ctx.html, /data-action="grant-folder"/);
+
+  ctx.exists = { folderFiles: null, unverified: true };
+  ctx.render();
+  assert.doesNotMatch(ctx.html, /Kaikki tiedostot koneellasi/);
+  assert.match(ctx.html, /Kaikki tiedostot tallennettu aiemmin · kansiota ei voitu tarkistaa/);
+  assert.match(ctx.html, /ei pääse opintokansioon "Opinnot"/);
+  assert.match(ctx.html, /data-action="grant-folder">Anna lupa</);
+
+  ctx.data.viewPrefs.coursesLayout = "list";
+  ctx.render();
+  assert.match(ctx.html, /1\/1 · ei tarkistettu/);
+  assert.doesNotMatch(ctx.html, /cr-ok/);
 });

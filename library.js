@@ -22,6 +22,7 @@ import * as courseView from "./views/courseView.js";
 import * as settingsView from "./views/settingsView.js";
 import * as calendarView from "./views/calendarView.js";
 import { icon } from "./shared/icons.js";
+import { restoreMessage } from "./shared/backup.js";
 
 const VIEWS = { home: homeView, calendar: calendarView, courses: coursesView, "courses-unsaved": coursesView, "courses-unchecked": coursesView, course: courseView, settings: settingsView };
 const NAV_OF = { home: "home", calendar: "calendar", courses: "courses", "courses-unsaved": "home", "courses-unchecked": "home", course: "courses", settings: "settings" };
@@ -67,7 +68,7 @@ const ctx = {
     window.scrollTo(0, 0);
   },
   openCourse(courseId) { ctx.setView("course", { courseId, itemFilter: "all" }); },
-  showMessage(kind, text) { state.message = { kind, text }; render(); }
+  showMessage(kind, text, { login = false } = {}) { state.message = login ? { kind, text, login } : { kind, text }; render(); }
 };
 
 async function refresh() {
@@ -229,12 +230,18 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 
 // Aloitusoppaan jälkeen (#start): ilman kursseja suoraan Moodle-tuonnin esikatseluun,
-// varmuuskopiosta palautetuilla kursseilla Tänään-sivulle.
-const afterSetup = location.hash === "#start";
+// varmuuskopiosta palautetuilla kursseilla Tänään-sivulle (#restored: ilmoitus palautuksesta).
+const restored = location.hash === "#restored";
+const afterSetup = location.hash === "#start" || restored;
+let restoredNote = "";
 if (afterSetup) {
-  const { courses } = await loadAll();
+  const { courses, ownEntries } = await loadAll();
   history.replaceState(null, "", courses.length === 0 ? "#import" : "#home");
+  if (restored) restoredNote = restoreMessage(courses.length, ownEntries.length);
 }
 readHash();
+// Palautuksen jälkeen tiedostojen tila on vielä tarkistamatta ("Mitään ei vielä tallenneta."), joten kerrotaan,
+// mitä palautettiin ja miten tiedostot tarkistetaan
+if (restoredNote) state.message = { kind: "ok", text: restoredNote };
 refresh();
 refreshMoodle({ force: afterSetup });

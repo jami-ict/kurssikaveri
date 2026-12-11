@@ -8,10 +8,15 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 // Tallennustilanne. total/saved = tunnetut tiedostot ja niistä koneella olevat (keskeneräiset mukaan lukien),
 // downloading = keskeneräiset lataukset, unknownFolders = kansiot, joiden sisältöä ei vielä tiedetä,
-// unchecked = osa kurssin välilehdistä on lukematta.
-// Palauttaa { kind, text, pct? }: kind = busy | checking | empty | done | partial | progress
-export function progressState({ total = 0, saved = 0, downloading = 0, unknownFolders = 0, unchecked = false }) {
+// unchecked = osa kurssin välilehdistä on lukematta, unverified = opintokansioon ei ole lupaa, joten tallennettuja
+// tiedostoja ei voitu tarkistaa (ne kerrotaan aiemman tiedon mukaan).
+// Palauttaa { kind, text, pct? }: kind = busy | unverified | checking | empty | done | partial | progress
+export function progressState({ total = 0, saved = 0, downloading = 0, unknownFolders = 0, unchecked = false, unverified = false }) {
   if (downloading > 0) return { kind: "busy", text: `Tallennetaan… (${plural(downloading, "tiedosto", "tiedostoa")} kesken)` };
+  if (unverified && saved > 0) {
+    const what = saved >= total && unknownFolders === 0 ? "Kaikki tiedostot" : `${saved} / ${total} tiedostoa`;
+    return { kind: "unverified", text: `${what} tallennettu aiemmin · Kurssikaveri ei voi tarkistaa kansiota ilman lupaa` };
+  }
   if (total === 0 && unknownFolders === 0) {
     return unchecked
       ? { kind: "checking", text: "Kaikkia kurssin välilehtiä ei ole vielä luettu" }

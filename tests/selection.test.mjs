@@ -8,6 +8,7 @@ import { parseTags } from '../shared/rules.js';
 import { citationParts } from '../shared/citation.js';
 import { citationFields, previewParts, TYPE_MISSING } from '../views/citationFields.js';
 import { sourceInfo, sourceParts, sourceFrontmatter } from '../shared/source.js';
+import { relativeToCourse } from '../shared/contents.js';
 
 function state() {
   return {data:{settings:{storage:'downloads'},courses:[{id:'c1',name:'Backend',status:'active'},{id:'c2',name:'Data',status:'completed'}],bookmarks:[]},selection:{url:'https://example.org/article',title:'Artikkeli',markdown:'**Teksti** ja [linkki](https://example.org)',text:'Teksti ja linkki'},draft:{courseId:'c1',note:'',tags:'',addLink:false},busy:'',error:'',permission:'granted',saved:null};
@@ -70,10 +71,19 @@ const source=await readFile(new URL('../background.js',import.meta.url),'utf8');
 const functions=source.slice(source.indexOf('function selectionDocument('),source.indexOf('// Poistaa tallennetun tekstin'));
 function backend(bookmarks=[]) {
   let data={courses:[{id:'c1',name:'Backend'}],bookmarks:structuredClone(bookmarks),savedTexts:[],viewPrefs:{}};
-  let fail=false, writes=[];
-  const context=vm.createContext({Date,JSON,String,Array,Boolean,citationParts,parseTags,sourceInfo,sourceParts,sourceFrontmatter,pad2:n=>String(n).padStart(2,'0'),CLIP_DIR:'Omat tallennukset',newId:()=>`id${data.savedTexts.length}`,shorten:v=>v,loadAll:async()=>structuredClone(data),save:async changes=>{data={...data,...changes};},writeCourseText:async(_data,_course,path,body,overwrite)=>{if(fail) throw new Error('kirjoitusvirhe'); writes.push({path,body,overwrite}); return path;},scheduleCourseContents:()=>{}});
+  let fail=false, saveFail=false, writes=[];
+  const files=new Set(); // kurssin kansion tiedostot: sama nimi saa päätteen " (2)" kuten Chromessa
+  const context=vm.createContext({Date,JSON,String,Array,Boolean,Error,console:{error:()=>{}},citationParts,parseTags,sourceInfo,sourceParts,sourceFrontmatter,pad2:n=>String(n).padStart(2,'0'),CLIP_DIR:'Omat tallennukset',newId:()=>`id${data.savedTexts.length}`,shorten:v=>v,loadAll:async()=>structuredClone(data),
+    save:async changes=>{if(saveFail) throw new Error('tallennustila täynnä'); data={...data,...changes};},
+    writeCourseText:async(_data,_course,path,body,overwrite)=>{
+      if(fail) throw new Error('kirjoitusvirhe');
+      let name=path; for(let n=2; !overwrite && files.has(name); n++) name=path.replace(/\.md$/,` (${n}).md`);
+      files.add(name); writes.push({path:name,body,overwrite}); return name;
+    },
+    removeCourseText:async(_data,_course,path)=>{files.delete(path);},
+    scheduleCourseContents:()=>{}});
   vm.runInContext(functions,context);
-  return {run:fields=>context.saveSelection(fields),get data(){return data;},writes,setFail:()=>{fail=true;}};
+  return {run:fields=>context.saveSelection(fields),get data(){return data;},writes,files,setFail:()=>{fail=true;},setSaveFail:value=>{saveFail=value;}};
 }
 const fields={url:'https://example.org/article',title:' Artikkeli ',markdown:'## Valittu\n\n**Muotoilu säilyy tiedostossa**',courseId:'c1',note:'  Oma\n huomautus  ',tags:['#projekti','oma idea'],addLink:false};
 
@@ -126,6 +136,41 @@ test('kirjoitusvirhe tai virheellinen syöte ei luo onnistunutta tallennusta tai
   const c=backend(); await assert.rejects(c.run({...fields,url:'javascript:alert(1)'}));
   await assert.rejects(c.run({...fields,markdown:' '}));
   assert.equal(c.writes.length,0);
+});
+
+test('kurssin listaan merkinnän epäonnistuessa tiedosto poistetaan, eikä uusi yritys jätä kansioon kopiota',async()=>{
+  const b=backend(); b.setSaveFail(true);
+  await assert.rejects(b.run({...fields,addLink:true}),/Tekstiä ei voitu lisätä kurssin tallennuksiin \(tallennustila täynnä\)\. Yritä uudelleen\./);
+  assert.equal(b.writes.length,1); assert.equal(b.files.size,0);
+  b.setSaveFail(false); const saved=await b.run({...fields,addLink:true});
+  assert.deepEqual([...b.files],[saved.path]); assert.doesNotMatch(saved.path,/\(2\)/);
+  assert.equal(b.data.savedTexts.length,1); assert.equal(b.data.bookmarks.length,1);
+});
+
+// removeCourseText: oma kansio ja latauskansio. Latauskansiossa poistetaan vain lisäosan oma, valmis lataus
+// samalla polulla, ei esim. käyttäjän itse lataamaa samannimistä tiedostoa.
+const removeSource=source.slice(source.indexOf('async function removeCourseText('),source.indexOf('async function saveClip('));
+async function removeIn(storage,downloads=[]) {
+  const calls=[];
+  const context=vm.createContext({relativeToCourse,courseFolder:()=>'Kurssikaveri/Backend',isFolderMode:s=>s.storage==='folder',
+    folder:{removeFile:async path=>calls.push(['kansio',path])},
+    chrome:{runtime:{id:'oma'},downloads:{search:async()=>downloads,removeFile:async id=>calls.push(['poisto',id]),erase:async query=>calls.push(['lista',query.id])}}});
+  vm.runInContext(removeSource,context);
+  await context.removeCourseText({settings:{storage}},{id:'c1'},'Omat tallennukset/Teksti.md');
+  return calls;
+}
+
+test('juuri kirjoitettu teksti poistetaan omasta kansiosta tai latauskansiosta, vieraaseen tiedostoon ei kosketa',async()=>{
+  assert.deepEqual(await removeIn('folder'),[['kansio','Kurssikaveri/Backend/Omat tallennukset/Teksti.md']]);
+  const file='C:\\Users\\x\\Downloads\\Kurssikaveri\\Backend\\Omat tallennukset\\Teksti.md';
+  const calls=await removeIn('downloads',[
+    {id:1,byExtensionId:'muu',state:'complete',filename:file},
+    {id:2,byExtensionId:'oma',state:'interrupted',filename:file},
+    {id:3,byExtensionId:'oma',state:'complete',filename:file.replace('Teksti.md','Muu.md')},
+    {id:4,byExtensionId:'oma',state:'complete',filename:file}
+  ]);
+  assert.deepEqual(calls,[['poisto',4],['lista',4]]);
+  assert.deepEqual(await removeIn('downloads',[]),[]);
 });
 
 test('esikatselu katkaistaan sanan rajalta, lyhyt valinta näkyy kokonaan', () => {
@@ -206,4 +251,25 @@ test('viitattu kohta SAMKin ohjeen 1.2 mukaan: sivu, luku tai väliotsikko kohta
   assert.equal(at('kohta Viittaamisprosessi'), '(Testilaitos, 2020, kohta Viittaamisprosessi)');
   assert.equal(at('36:12'), '(Testilaitos, 2020, 36:12)');
   assert.equal(at(''), '(Testilaitos, 2020)');
+});
+
+// SAMKin ohje 1.4: lähdeluetteloon kaikki enintään 20 tekijää; yli 20 tekijästä 19 ensimmäistä, "..." ja viimeinen.
+// Tekstiviittauksessa kolmesta tekijästä alkaen ensimmäinen ja "ym.".
+test("lähdeluettelon tekijäraja menee 20 ja 21 tekijän välissä", () => {
+  const people = count => Array.from({ length: count }, (_, i) => `Tekijä${i + 1}, Etu`);
+  const source = { title: "Raportti", type: "report", date: "2025", accessed: "2026-12-05", changing: false, publisher: "", url: "https://example.org" };
+
+  const twenty = citationParts({ ...source, authors: people(20) });
+  assert.ok(twenty.entry.startsWith("Tekijä1, E., Tekijä2, E.,"));
+  assert.ok(twenty.entry.includes("Tekijä19, E. & Tekijä20, E. (2025)."));
+  assert.ok(!twenty.entry.includes("..."));
+  assert.equal(twenty.inline, "(Tekijä1 ym., 2025)");
+
+  const twentyOne = citationParts({ ...source, authors: people(21) });
+  assert.ok(twentyOne.entry.includes("Tekijä19, E., ... Tekijä21, E. (2025)."));
+  assert.ok(!twentyOne.entry.includes("Tekijä20"));
+  assert.equal(twentyOne.inline, "(Tekijä1 ym., 2025)");
+
+  assert.equal(citationParts({ ...source, authors: people(2) }).inline, "(Tekijä1 & Tekijä2, 2025)");
+  assert.equal(citationParts({ ...source, authors: people(3) }).inline, "(Tekijä1 ym., 2025)");
 });

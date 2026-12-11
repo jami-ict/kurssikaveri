@@ -9,6 +9,7 @@
 
 import { parseCoursePage } from "./coursePage.js";
 import { pageProblem, problemText } from "./barState.js";
+import { loginStatus } from "./moodle.js";
 
 const PAUSE_MS = 300; // tauko hakujen välillä, ettei Moodlea kuormiteta
 const TIMEOUT_MS = 30000; // yksi sivu: jos Moodle ei vastaa, haku ei jää jumiin vaan kurssi merkitään epäonnistuneeksi
@@ -27,6 +28,12 @@ export function isCoursePageUrl(url, base) {
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+// Onko Moodle-istunto vanhentunut? Tarkistus ei seuraa ohjausta kertakirjautumiseen (shared/moodle.js: loginStatus).
+// Pelkkä loggedIn: false ei riitä, koska se tulee myös verkkovirheestä.
+async function sessionExpired(base) {
+  return (await loginStatus(base)).reason === "login";
+}
+
 // Moodlen sivuilla on tapahtumankäsittelijöitä HTML-attribuutteina (onclick="…"). Kurssikaverin sivun
 // tietoturvasääntö (CSP) estää ne, ja Chrome kirjaa jokaisen estetyn käsittelijän virheeksi jo DOMParserin
 // tulkitessa sivua, vaikka mitään ei ajeta. Tulkintaan niitä ei tarvita, joten ne poistetaan tagien sisältä
@@ -44,7 +51,7 @@ export function stripInlineHandlers(html) {
 export async function fetchCourseList(moodleId, {
   base, report, fetchImpl = fetch, parse = parseCoursePage,
   parseHtml = html => new DOMParser().parseFromString(stripInlineHandlers(html), "text/html"),
-  onTab = () => {}, pause = PAUSE_MS, timeout = TIMEOUT_MS
+  onTab = () => {}, pause = PAUSE_MS, timeout = TIMEOUT_MS, needsLogin = sessionExpired
 }) {
   moodleId = Number(moodleId);
   async function read(url) {
@@ -55,7 +62,11 @@ export async function fetchCourseList(moodleId, {
       response = await fetchImpl(url, { credentials: "include", cache: "no-store", signal: controller.signal });
       html = await response.text();
     } catch (error) {
-      throw new Error(controller.signal.aborted ? "Moodle ei vastannut ajoissa." : problemText(null));
+      if (controller.signal.aborted) throw new Error("Moodle ei vastannut ajoissa.");
+      // Katkennut haku voi johtua myös vanhentuneesta istunnosta: Moodle ohjaa kurssisivun koulun kertakirjautumiseen
+      // toiselle palvelimelle (SAMKissa idp.samk.fi), ja Chrome katkaisee haun (CORS). Se näyttää verkkovirheeltä.
+      if (await needsLogin(base)) throw new LoginNeeded();
+      throw new Error(problemText(null));
     } finally { clearTimeout(timer); }
     const doc = parseHtml(html);
     const problem = pageProblem({ ok: response.ok, status: response.status, url: response.url || url }, doc);
@@ -121,9 +132,12 @@ export function pageMessage(parsed, url) {
 // Yhteenveto haun tuloksesta käyttäjälle. Palauttaa { kind, text } tai null, jos kaikki onnistui.
 export function listResultMessage(result) {
   if (!result) return null;
+  // Vanhentunut istunto ei ole vika: rauhallinen ilmoitus ja kirjautumispainike (login: true, shared/ui.js: noticeHtml)
   if (result.login) {
-    const done = result.done.length ? ` ${result.done.length} ${result.done.length === 1 ? "kurssi ehdittiin" : "kurssia ehdittiin"} päivittää.` : "";
-    return { kind: "error", text: `Moodle pyysi kirjautumista. Kirjaudu Moodleen ja yritä sitten uudelleen.${done}` };
+    const n = result.done.length;
+    const what = n ? `Moodle kirjautui ulos kesken päivityksen. ${n} ${n === 1 ? "kurssi ehdittiin" : "kurssia ehdittiin"} päivittää.`
+      : "Moodle on kirjautunut ulos, joten kurssitietoja ei päivitetty.";
+    return { kind: "info", login: true, text: `${what} Aiemmin haetut tiedot ovat tallella. Kirjaudu Moodleen ja yritä sitten uudelleen.` };
   }
   if (result.failed.length) {
     const list = result.failed.map(f => `${f.course.name} (${f.error})`).join("; ");

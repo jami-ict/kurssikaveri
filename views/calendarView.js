@@ -2,14 +2,15 @@
 //
 // Osat:
 //   - otsikkorivi: edellinen / seuraava kuukausi, kuukauden nimi, päivitys- ja tallennuspainike
-//   - "Näytä:" kurssisuodattimet (✓ = kurssin merkinnät näkyvät), valinta muistetaan
+//   - "Näytä:" kurssisuodattimet (✓ = kurssin merkinnät näkyvät), valinta muistetaan; käynnissä olevat kurssit aina,
+//     muut vain, jos niillä on merkintöjä ruudulla näkyvinä päivinä (filterKeys)
 //   - kuukausiruudukko viikkonumeroineen; päivän +-painike lisää merkinnän
 //   - valitun päivän merkinnät kansiopinona; valittu kansio on auki
 //   - Uusi merkintä / Muokkaa merkintää -ponnahdusikkuna
 //
 // Omat merkinnät tallentuvat vain tälle koneelle (chrome.storage.local, avain ownEntries).
 
-import { escapeHtml } from "../shared/ui.js";
+import { escapeHtml, noticeHtml } from "../shared/ui.js";
 import { formatDay } from "../shared/status.js";
 import { newId, updateData } from "../shared/store.js";
 import { icon } from "../shared/icons.js";
@@ -82,14 +83,33 @@ function selectableCourses(data, keepId = null) {
   return data.courses.filter(c => c.status === "active" || c.id === keepId);
 }
 
-// Suodatinpainikkeet: käynnissä olevat kurssit + kurssit, joilla on merkintöjä
-function filterKeys(data, events) {
+// Kuukausiruudukon päivät: maanantaista, jolta kuun 1. päivän viikko alkaa, viimeisen viikon sunnuntaihin
+function gridRange(monthMs) {
+  const first = new Date(monthMs);
+  const start = new Date(first);
+  start.setDate(1 - ((first.getDay() + 6) % 7));
+  const last = new Date(first.getFullYear(), first.getMonth() + 1, 0);
+  const end = new Date(last);
+  end.setDate(last.getDate() + (6 - ((last.getDay() + 6) % 7)));
+  return { start, end };
+}
+
+// Suodatinpainikkeet: käynnissä olevat kurssit aina, muut vain, jos niillä on merkintöjä ruudulla näkyvinä päivinä
+// (kuukausiruudukko viereisten kuukausien reunapäivineen tai valittu päivä). Muuten päättyneet kurssit kertyisivät
+// riville. events = kaikki merkinnät ennen piilotusvalintoja, jotta piilotetun kurssin painike säilyy ja merkinnät
+// saa takaisin samalla painikkeella.
+function filterKeys(data, events, monthMs, selectedKey) {
+  const { start, end } = gridRange(monthMs);
+  const from = dateKey(start.getTime());
+  const to = dateKey(end.getTime());
   const keys = new Map();
   for (const c of data.courses.filter(c => c.status === "active")) {
     keys.set(c.id, { name: c.name, color: colorForCourse(data, c) });
   }
   for (const e of events) {
-    if (e.filterKey && !keys.has(e.filterKey)) keys.set(e.filterKey, { name: e.courseName, color: e.color });
+    const day = dateKey(e.time);
+    const onScreen = (day >= from && day <= to) || day === selectedKey;
+    if (e.filterKey && onScreen && !keys.has(e.filterKey)) keys.set(e.filterKey, { name: e.courseName, color: e.color });
   }
   return keys;
 }
@@ -139,11 +159,7 @@ function eventChip(e, now) {
 
 function grid(monthMs, visible, now) {
   const first = new Date(monthMs);
-  const start = new Date(first);
-  start.setDate(1 - ((first.getDay() + 6) % 7));
-  const last = new Date(first.getFullYear(), first.getMonth() + 1, 0);
-  const end = new Date(last);
-  end.setDate(last.getDate() + (6 - ((last.getDay() + 6) % 7)));
+  const { start, end } = gridRange(monthMs);
 
   const byDay = {};
   for (const e of visible) (byDay[dateKey(e.time)] ||= []).push(e);
@@ -282,10 +298,10 @@ export function render(ctx) {
   const visible = events.filter(e => !e.filterKey || !hidden.has(e.filterKey));
 
   let html = head(ctx, month);
-  if (state.message) html += `<div class="notice ${state.message.kind}">${escapeHtml(state.message.text)}</div>`;
+  html += noticeHtml(state.message);
   if (undo) html += `<div class="notice info notice-x" role="status"><span>Merkintä "${escapeHtml(undo.title)}" poistettu. <button class="link" data-action="undo">Kumoa</button></span>
     <button class="notice-close" type="button" data-action="undo-close" aria-label="Sulje ilmoitus">${icon("close")}</button></div>`;
-  html += filters(filterKeys(data, events), hidden);
+  html += filters(filterKeys(data, events, month, selected), hidden);
   html += `<div class="cal-layout">${grid(month, visible, now)}${panel(visible, now)}</div>`;
   if (dialog) html += dialogHtml(data);
   return html;

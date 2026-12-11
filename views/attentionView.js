@@ -4,8 +4,9 @@
 
 import { TYPES, materialPath, swapPrefix } from "../shared/rules.js";
 import {
-  escapeHtml, baseName, formatDate, attentionItems, ask, showInFolder, canShowInFolder, grantFolderPermission, grantNote
+  escapeHtml, baseName, formatDate, attentionItems, ask, showInFolder, canShowInFolder, grantFolderPermission, grantNote, backupStatus
 } from "../shared/ui.js";
+import { permissionState, requestPermission } from "../shared/fsstore.js";
 
 export function render(ctx) {
   const { data, exists, state } = ctx;
@@ -17,10 +18,10 @@ export function render(ctx) {
 
   if (items.pending.length > 0) {
     html += `
-      <div class="card warn">
+      <div class="card critical">
         <strong>${items.pending.length} tiedostoa odottaa lupaa opintokansioon</strong>
         <p class="muted">Chrome ei antanut Kurssikaverin kirjoittaa kansioon "${escapeHtml(data.settings.folderName)}" taustalla.
-          Anna lupa, niin tiedostot tallennetaan. Valitse Chromen kysyessä <strong>"Salli joka kerta"</strong>, niin tätä ei tarvita jatkossa.</p>
+          Anna lupa, niin tiedostot tallennetaan${backupStatus(data).waiting === "permission" ? " ja uusimmat muutokset, kuten omat merkinnät, kopioidaan varmuuskopioon" : ""}. Valitse Chromen kysyessä <strong>"Salli joka kerta"</strong>, niin tätä ei tarvita jatkossa.</p>
         <button class="btn primary" data-action="grant">Anna lupa ja tallenna</button>
       </div>`;
   }
@@ -131,6 +132,7 @@ function fixCard(d, ctx, isCheck) {
 
 function duplicateCard(d, ctx) {
   const original = ctx.data.downloads[d.duplicateOf];
+  const error = ctx.state.copyErrors?.[d.id]; // edellisen poistoyrityksen syy (bind: remove-copy)
   return `
     <div class="card danger ${ctx.state.fixId === d.id ? "highlight" : ""}" id="card-${escapeHtml(d.id)}">
       <div class="toolbar">
@@ -145,6 +147,7 @@ function duplicateCard(d, ctx) {
         <button class="btn primary" data-action="remove-copy" data-id="${escapeHtml(d.id)}">Poista uusi kopio</button>
         <button class="btn" data-action="keep-both" data-id="${escapeHtml(d.id)}">Pidä molemmat</button>
       </div>
+      ${error ? `<p class="error">${escapeHtml(error)}</p>` : ""}
     </div>`;
 }
 
@@ -204,7 +207,18 @@ export function bind(root, ctx) {
           delete state.drafts[id];
           break;
         case "remove-copy":
-          await ask("removeCopy", { id });
+          // Lupa kysytään painalluksesta (Chrome sallii kyselyn vain käyttäjän toiminnon jälkeen), jotta poisto onnistuu
+          // heti. Jos poisto ei onnistu, merkintä jää listalle ja syy näkyy kortissa (background.js: removeCopy).
+          if (ctx.data.downloads[id]?.stored === "folder" && await permissionState() === "prompt") await requestPermission();
+          try {
+            await ask("removeCopy", { id });
+          } catch (error) {
+            // Syy näkyy kortissa painikkeiden alla: sivun yläreunan ilmoitus jäisi näkymättä, kun kortti on alempana
+            (state.copyErrors ||= {})[id] = error.message;
+            ctx.render();
+            break;
+          }
+          delete state.copyErrors?.[id];
           ctx.showMessage("ok", "Uusi kopio poistettu.");
           break;
         case "keep-both":

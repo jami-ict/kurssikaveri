@@ -16,10 +16,18 @@ export function escapeHtml(text) {
   return String(text ?? "").replace(/[&<>"']/g, ch => map[ch]);
 }
 
+// Sivun ilmoitus (state.message). login: true → perään Avaa Moodle ja kirjaudu -painike (data-action="open-login").
+export function noticeHtml(message) {
+  if (!message) return "";
+  const login = message.login ? ` <button class="link" type="button" data-action="open-login">Avaa Moodle ja kirjaudu</button>` : "";
+  return `<div class="notice ${message.kind}">${escapeHtml(message.text)}${login}</div>`;
+}
+
+// Moodlen kurssit, joita ei ole tuotu. Näkymästä poistetuista kursseista ei muistuteta: opiskelija on itse piilottanut ne.
 export function courseImportNotice(data) {
   const discovery = data.courseDiscovery;
   if (discovery?.base !== moodleBase(data.settings)) return "";
-  const missing = discovery.courses.filter(c => !isImportedCourse(c.id, data.courses, data.moodleMap));
+  const missing = discovery.courses.filter(c => !c.hidden && !isImportedCourse(c.id, data.courses, data.moodleMap));
   if (!missing.length) return "";
   if (missing.length === 1) return `Moodlesta löytyi tuomaton kurssi: ${missing[0].fullname}.`;
   return `Moodlesta löytyi ${missing.length} tuomatonta kurssia.`;
@@ -63,14 +71,25 @@ export function attentionCount(data, exists = null) {
 
 // Avaa tiedoston. Latauskansiossa Chrome avaa sen oletusohjelmassa; omasta kansiosta
 // tiedosto luetaan ja näytetään selaimessa (PDF, kuvat, teksti) tai Chrome tarjoaa sen avattavaksi.
+// Kutsutaan painikkeesta, joten puuttuva kansiolupa kysytään tässä (esim. selaimen uudelleenkäynnistyksen jälkeen).
 export async function openEntry(entry) {
   if (entry.stored === "downloads" && entry.downloadId !== null && entry.downloadId !== undefined) {
     chrome.downloads.open(entry.downloadId);
     return;
   }
-  const file = await folder.readFile(entry.path);
+  if (await folder.permissionState() === "prompt") await folder.requestPermission().catch(() => {});
+  let file;
+  try { file = await folder.readFile(entry.path); }
+  catch (error) { throw new Error(openErrorMessage(error)); }
   const url = URL.createObjectURL(file);
   chrome.tabs.create({ url });
+}
+
+// Avaamisen virhe käyttäjälle (Chromen tiedostovirheet ovat englanniksi)
+function openErrorMessage(error) {
+  if (error?.code === "permission") return "Kurssikaveri tarvitsee luvan opintokansioon. Paina Avaa uudelleen ja salli kansion käyttö.";
+  if (["NotFoundError", "TypeMismatchError"].includes(error?.name)) return "Tiedostoa ei löytynyt kurssikansiosta. Se on ehkä siirretty tai poistettu.";
+  return error?.message || "Tiedoston avaaminen epäonnistui.";
 }
 
 export function canShowInFolder(entry) {
@@ -94,6 +113,27 @@ export function grantNote(result) {
   if (result.done) text += ` Tallennettiin ${result.done} ${result.done === 1 ? "odottanut tiedosto" : "odottanutta tiedostoa"}.`;
   if (result.failed) text += ` ${result.failed} tiedoston tallennus epäonnistui. Yritä tallennusta uudelleen Moodlesta.`;
   return { kind: result.failed ? "error" : "ok", text };
+}
+
+// Opintokansion varmuuskopion tila (background.js: writeBackup → contentsMeta._backup). waiting = "permission"
+// (lupa puuttuu), "error" (kirjoitus epäonnistui) tai "" (ajan tasalla); time = viimeisin onnistunut kopio.
+export function backupStatus(data) {
+  const meta = data.contentsMeta?._backup || {};
+  return { waiting: meta.waiting || "", error: meta.error || "", time: meta.time || 0 };
+}
+
+// Opintokansioon ei ole lupaa, joten tallennettujen tiedostojen olemassaoloa ei voitu tarkistaa
+// (shared/status.js: existsMap → unverified). Kurssit-sivulla ja kurssisivulla; painike: grantAndCheck.
+export function unverifiedNotice(folderName) {
+  return `<div class="notice warn">Kurssikaveri ei pääse opintokansioon "${escapeHtml(folderName)}", joten se ei voi tarkistaa, ovatko tallennetut tiedostot yhä koneellasi. Tiedostojen tilanne perustuu aiempaan tietoon.
+    <button class="link" type="button" data-action="grant-folder">Anna lupa</button></div>`;
+}
+
+// Anna lupa -painike (unverifiedNotice): lupa, odottaneet tallennukset ja tiedostojen uusi tarkistus ennen ilmoitusta
+export async function grantAndCheck(ctx) {
+  const note = grantNote(await grantFolderPermission());
+  await ctx.refresh();
+  ctx.showMessage(note.kind, note.text);
 }
 
 // Moodlen tietojen päivitys taustalla (määräajat, kurssien päivämäärät). Virheet eivät estä sivua.

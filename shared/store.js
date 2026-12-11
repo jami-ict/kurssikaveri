@@ -3,24 +3,35 @@
 // Kaikki tieto pysyy käyttäjän omalla koneella selaimen tallennustilassa.
 //
 //   settings      asetukset (tallennuspaikka, Moodlen osoite, teema, värimaailma, Obsidian ...)
-//   courses       [{ id, name, code, group, semester, status, moodleId, folder, start, end, endHandled, color }]
-//                 – color = kurssin väri 1–7 (shared/colors.js)
+//   courses       [{ id, name, code, group, semester, status, moodleId, folder, start, end, endHandled, color,
+//                    moodlePast, moodleHidden, hiddenHandled }]
+//                 – color = kurssin väri 1–7 (shared/colors.js); moodlePast = Moodlen menneissä kursseissa;
+//                   moodleHidden = opiskelija poisti kurssin näkymästä Moodlessa; hiddenHandled = siihen liittyvä ehdotus kuitattu
 //   moodleMap     { moodleKurssiId: studyHubKurssiId } – mistä latauksen kurssi tunnistetaan
 //   downloads     { id: { ...tiedoston tiedot } } – kirjasto (id on merkkijono)
-//   courseContent { moodleKurssiId: { title, tabs, sections: { välilehti: { order, items } } } }
-//   contentsMeta  { moodleKurssiId: { hash, downloadId } } – milloin Sisalto.md kirjoitettiin
+//   courseContent { moodleKurssiId: { title, tabs, dimTabs, sections: { välilehti: { order, items, meetings } } } }
+//                 – Moodlesta kerätty kurssin sisältö; meetings = osion etäluentolinkit
+//   contentsMeta  { moodleKurssiId tai "course-<id>": { hash, time, courseFile, downloadId, path } } – milloin Kurssin tiedot.md kirjoitettiin
 //   pending       [{ ... }] – oman kansion kirjoitukset, jotka odottavat kansion lupaa
 //   pageCourses   { sivunOsoite: { moodleId, title, section, sectionOrder, time } }
 //   lastMoodle    { moodleId, title, section, sectionOrder, time } – viimeisin avattu kurssisivu
-//   deadlines     { fetched, items: [...], error } – palautettavat tehtävät Moodlen Aikajanasta
-//   courseDiscovery { base, courses: [{ id, fullname }] } – Moodlen viimeisimmän onnistuneen kurssihaun tulos
+//   deadlines     { base, fetched, items: [...], snapshot, observations, error } – palautettavat tehtävät Moodlen Aikajanasta;
+//                 snapshot = edellinen haku (määräajan muutokset), observations = palautusten tila tehtäväsivuilta
+//   courseDiscovery { base, courses: [{ id, fullname, hidden }] } – Moodlen viimeisimmän onnistuneen kurssihaun tulos
+//                 (hidden = poistettu näkymästä Moodlessa)
 //   sync          { courses: aika } – milloin kurssien tiedot (päivämäärät) viimeksi päivitettiin Moodlesta
 //   ownEntries    [{ id, title, date: "2026-11-12", time: "14:00" | "", courseId | null, type: "deadline" | "other", note, created }]
 //                 – käyttäjän omat kalenterimerkinnät (vain tällä koneella)
 //   calendarPrefs { hidden: [kurssiavain], lastCourse } – Kalenteri-sivun piilotetut kurssit ja viimeksi valittu kurssi
 //   viewPrefs     { coursesLayout: "cards" | "list", bookmarkCourse } – sivujen näkymävalinnat ja kirjanmerkin viimeksi valittu kurssi
 //   bookmarks     [{ id, url, title, courseId, note, created }] – käyttäjän kurssille tallentamat nettisivut ("Omat linkit")
-//   savedTexts    [{ id, courseId, url, title, path, saved, note, tags }] – hiiren oikealla tallennetut tekstivalinnat ("Omat tallennukset"); path kurssin kansiosta
+//   savedTexts    [{ id, courseId, url, title, path, saved, note, tags, publicationId, location, excerpt }]
+//                 – hiiren oikealla tallennetut tekstivalinnat ("Omat tallennukset"); path kurssin kansiosta.
+//                 Lähdeviitteellisessä tallennuksessa publicationId, viitattu sivu (location) ja valittu teksti (excerpt).
+//   publications  { id: { title, authors, type, date, accessed, changing, publisher, url } } – SAMK-lähdeviitteiden lähteet;
+//                 sama lähde valitaan uudelleen seuraavissa tallennuksissa (shared/citation.js)
+//   recentCitationId  viimeisimmän lähdeviitteellisen tallennuksen id: popup näyttää sen viitteen viiden minuutin ajan
+//   citationCopiedId  tallennus, jonka viite on jo kopioitu popupista: kortti ei enää näy (shared/citation.js: recentCitation)
 //
 // Kurssin sisällön kohteilla on firstSeen = milloin kohde löytyi Moodlesta ensimmäisen kerran
 // (0 = oli jo ensimmäisellä keruulla). Siitä päätellään "uusi".

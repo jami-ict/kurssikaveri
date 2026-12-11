@@ -4,7 +4,7 @@
 import { citationParts } from '../shared/citation.js';
 import { courseFolder, COURSE_FILE } from "../shared/rules.js";
 import { updateData, moodleBase } from "../shared/store.js";
-import { escapeHtml, STATUS_LABELS, obsidianUrl, openEntry, baseName, isPresent, formatDate, saveCourseFiles, saveCourseLabel, savingCourses, ask } from "../shared/ui.js";
+import { escapeHtml, noticeHtml, STATUS_LABELS, obsidianUrl, openEntry, baseName, isPresent, formatDate, saveCourseFiles, saveCourseLabel, savingCourses, ask, unverifiedNotice, grantAndCheck } from "../shared/ui.js";
 import { courseSummary, courseDates, formatDeadline, relativeDays, isNew } from "../shared/status.js";
 import { KINDS, fileKey, itemFileKey, videoInfo, formatStart } from "../shared/contents.js";
 import { icon } from "../shared/icons.js";
@@ -73,7 +73,9 @@ export function render(ctx) {
         </select>
       </label>
     </div>`;
-  if (state.message) html += `<div class="notice ${state.message.kind}">${escapeHtml(state.message.text)}</div>`;
+  html += noticeHtml(state.message);
+  // Opintokansioon ei ole lupaa: kurssin tallennetut tiedostot ovat tallessa vain aiemman tiedon mukaan
+  if (s.unverified) html += unverifiedNotice(settings.folderName);
 
   html += `
     <div class="actions">
@@ -85,7 +87,7 @@ export function render(ctx) {
       ${settings.storage !== "folder" && meta && meta.downloadId ? `<button class="btn" data-action="show-folder" data-download="${meta.downloadId}">Näytä kansio</button>` : ""}
     </div>
     <div class="stats">
-      ${s.content ? `<span><strong>${s.saved}/${s.total}</strong> tiedostoa tallennettu</span>` : ""}
+      ${s.content ? `<span><strong>${s.saved}/${s.total}</strong> tiedostoa tallennettu${s.unverified ? " aiemmin" : ""}</span>` : ""}
       ${s.content ? `<span><strong>${s.links}</strong> linkkiä ja videota</span>` : ""}
     </div>
     <div class="muted">Kurssikansio: ${escapeHtml(courseFolder(settings, course))}</div>`;
@@ -121,7 +123,7 @@ export function render(ctx) {
         </div>
         <button class="btn small" data-action="open-url" data-url="${escapeHtml(d.url)}">Avaa tehtävä</button>
       </div>`).join("")}</div>
-      <p class="muted small">Vain Moodlen tehtävät, joille on asetettu määräaika. Tarkista kurssin ohjeet.</p>`);
+      <p class="muted small">Tulevat määräajat Moodlen kalenterista, myös jo palautetut. Määräajat, joita ei ole merkitty Moodleen, löytyvät kurssin ohjeista.</p>`);
   }
 
   const rooms = meetingRooms(s.content);
@@ -174,6 +176,8 @@ export function render(ctx) {
       <span class="task-state">${submissionLabels[t.status] || "Tila ei tiedossa"}${due(t)}${t.checked ? `<small class="muted">tila tarkistettu ${formatDate(t.checked)}</small>` : ""}</span></div>`;
     const open = tasks.filter(t=>t.status && t.status !== "submitted");
     const unknown = tasks.filter(t=>!t.status);
+    // Ero Määräajat-listaan: tässä myös myöhästyneet ja määräajattomat, ei palautettuja
+    contentHtml += `<p class="muted small">Palauttamatta olevat tehtävät kurssisivulta, myös myöhästyneet ja ne, joilla ei ole määräaikaa.</p>`;
     if (tasks.some(t => t.status !== "submitted")) contentHtml += `<div class="task-check"><button class="btn small" data-action="check-tasks" ${checkingTasks ? "disabled" : ""}>${checkingTasks ? "Tarkistetaan tiloja…" : "Tarkista tilat Moodlesta"}</button></div>`;
     contentHtml += open.length ? `<div class="list">${open.map(row).join("")}</div>` : `<p class="muted">Ei tiedossa olevia keskeneräisiä palautuksia.</p>`;
     if (unknown.length) contentHtml += `<details><summary>Tila ei tiedossa (${unknown.length})</summary><div class="list">${unknown.map(row).join("")}</div></details>`;
@@ -189,7 +193,7 @@ export function render(ctx) {
   }
   const others = otherFiles(ctx, course, used);
   if (others && ["all","files"].includes(state.itemFilter)) contentHtml += `<h3>Muut tallennetut tiedostot</h3>${others}`;
-  const summary = `${s.saved}/${s.total} tiedostoa tallennettu · ${s.links} linkkiä ja videota${s.materialsUnchecked ? " · osa välilehdistä lukematta" : ""}`;
+  const summary = `${s.saved}/${s.total} tiedostoa tallennettu${s.unverified ? " aiemmin" : ""} · ${s.links} linkkiä ja videota${s.materialsUnchecked ? " · osa välilehdistä lukematta" : ""}`;
   html += fold(folds, "content", "Sisältö", "folder", summary, contentHtml);
   return html + foot;
 }
@@ -446,6 +450,7 @@ export function bind(root, ctx) {
           break;
         }
         case "back": ctx.setView("courses"); break;
+        case "grant-folder": await grantAndCheck(ctx); break;
         case "ensure-folder": {
           el.disabled = true;
           if (await requestPermission() !== "granted") throw new Error("Kurssikaveri tarvitsee kirjoitusluvan opintokansioon.");
@@ -499,10 +504,11 @@ export function bind(root, ctx) {
           await ask("checkCourseTasks", { moodleId: course.moodleId, force: true }).catch(() => {}); // tehtävien tilat samalla
           await ctx.refresh();
           const message = listResultMessage(result);
-          ctx.showMessage(message ? message.kind : "ok", message ? message.text : "Kurssin tiedot päivitetty Moodlesta.");
+          ctx.showMessage(message ? message.kind : "ok", message ? message.text : "Kurssin tiedot päivitetty Moodlesta.", message || {});
           break;
         }
         case "open-url": chrome.tabs.create({ url: el.dataset.url }); break;
+        case "open-login": chrome.tabs.create({ url: `${moodleBase(ctx.data.settings)}/my/` }); break;
         case "show-folder": chrome.downloads.show(Number(el.dataset.download)); break;
         case "remove-link":
           await ask("removeBookmark", { id: el.dataset.id });
@@ -522,7 +528,10 @@ export function bind(root, ctx) {
           break;
         case "open-file": {
           const entry = ctx.data.downloads[el.dataset.id];
-          if (entry) await openEntry(entry);
+          if (!entry) break;
+          // Lupa voi tulla tästä painalluksesta (openEntry): tallennetut tiedostot tarkistetaan sen jälkeen uudelleen
+          const recheck = ctx.exists?.unverified;
+          try { await openEntry(entry); } finally { if (recheck) await ctx.refresh(); }
           break;
         }
         case "remove": {

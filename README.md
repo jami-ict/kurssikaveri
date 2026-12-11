@@ -9,6 +9,7 @@ Kurssikaveri on Chrome-lisäosa SAMKin Moodlelle. Se pitää kurssien materiaali
 - **Tallentaa materiaalit kurssikansioihin.** Moodlen kurssisivulle tulee palkki ja Tallenna-painikkeet. Tiedostot menevät valitsemaasi opintokansioon kurssin ja Moodlen välilehden mukaan. Tavallinen lataus Moodlesta menee myös oikeaan kansioon.
 - **Näyttää, mitä on uutta ja mitä puuttuu.** Uudet kohteet on merkitty, ja palkki kertoo, onko kaikki tallennettu. Jos opettaja vaihtaa jo tallennetun tiedoston, Kurssikaveri huomaa sen ja säilyttää vanhan version rinnalla.
 - **Kokoaa määräajat ja tehtävät.** Tänään-sivu ja kalenteri näyttävät Moodlen tehtävien ja tenttien määräajat. Kurssikaveri kertoo, jos määräaika siirtyy, ja näyttää keskeneräiset palautukset, kuten luonnokset. Voit lisätä kalenteriin myös omia merkintöjä. Palautetut tehtävät poistuvat tulevista.
+- **Kertoo kurssin päättymisestä.** Kun kurssin loppupäivä on ohi, Moodle näyttää kurssin menneissä tai poistat kurssin näkymästä Moodlessa (**Poista näkymästä**), Kurssikaveri kysyy, siirretäänkö kurssi päättyneisiin. Kurssia ei siirretä ilman lupaasi.
 - **Etsii kurssien tiedostot.** Etsi tiedostot Moodlesta -painike käy kurssisivut läpi, ja Tallenna koneelle tallentaa puuttuvat tiedostot, myös Moodleen upotetut videot. Kurssit-sivulla voi hakea kursseja, tiedostoja, videoita ja omia tallennuksia.
 - **Etäluentolinkit.** Kurssin Teams-, Zoom- ja Webex-linkit kootaan yhteen paikkaan Moodle-palkkiin ja kurssisivulle.
 - **Tallentaa linkkejä ja tekstiä.** Minkä tahansa nettisivun voi tallentaa kurssille linkkinä, ja videolinkit tunnistetaan. Maalatun tekstin tai koko sivun tekstin voi tallentaa Markdown-tiedostona kurssin kansioon. Tekijä, julkaisija ja julkaisupäivä luetaan sivulta.
@@ -44,6 +45,8 @@ Kurssikaveri toimii Chromessa ja muissa Chromium-selaimissa (Edge, Brave, Opera,
 **Älä poista kansiota asennuksen jälkeen**, koska selain käyttää sitä. Päivitä lisäosa lataamalla uudet tiedostot samaan kansioon ja painamalla `chrome://extensions`-sivulla Kurssikaverin kohdalla ↻-painiketta.
 
 **Älä poista lisäosaa päivittääksesi sen.** Poisto tyhjentää lisäosan muistin (kurssit, omat merkinnät, asetukset ja tiedon tallennetuista tiedostoista). Kurssikaveri kopioi tiedot opintokansioon, ja aloitusopas voi palauttaa ne uudelleenasennuksen jälkeen. Tallennetut tiedostot säilyvät kansiossa. Ainoa poikkeus on alla oleva kertaluontoinen päivitys.
+
+**Kansion lupa.** Selain voi kysyä luvan opintokansioon uudelleen esimerkiksi uudelleenkäynnistyksen jälkeen. Valitse **Salli jokaisella käynnillä**, niin lupa säilyy. Ilman lupaa Kurssikaveri ei voi tarkistaa kansiota: aiemmin tallennetut tiedostot näkyvät merkinnällä "tallennettu aiemmin", ja **Anna lupa** -painike tarkistaa ne. Jos uusimmat muutokset, kuten omat merkinnät, eivät ole vielä opintokansion varmuuskopiossa, Tänään-sivu ja **Asetukset → Tiedot** kertovat sen.
 
 ### Kertaluontoinen päivitys, jos asensit Kurssikaverin ennen joulukuuta 2026
 

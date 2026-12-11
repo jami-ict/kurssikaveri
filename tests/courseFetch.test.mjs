@@ -9,11 +9,14 @@ const base = "https://moodle.example";
 
 // Jäljitelty Moodle: jokaisella kurssilla kolme välilehteä. Välilehtilistassa on myös aktiviteettisivun
 // ja toisen sivuston osoite, joita haku ei saa avata.
-function moodle({ login = [], broken = [] } = {}) {
+// sso = kurssit, joiden haku katkeaa kuten SAMKissa: Moodle ohjaa kertakirjautumiseen toiselle palvelimelle ja
+// Chrome katkaisee haun (CORS), joten fetch heittää saman virheen kuin verkkokatkos.
+function moodle({ login = [], broken = [], sso = [] } = {}) {
   const requested = [];
   const fetchImpl = async url => {
     requested.push(url);
     const id = Number(new URL(url).searchParams.get("id"));
+    if (sso.includes(id)) throw new TypeError("Failed to fetch");
     if (login.includes(id)) return { ok: true, status: 200, url: `${base}/login/index.php`, text: async () => "login" };
     if (broken.includes(id)) return { ok: false, status: 500, url, text: async () => "virhe" };
     return { ok: true, status: 200, url, text: async () => url };
@@ -64,7 +67,9 @@ test("kirjautumispyyntö keskeyttää haun, muu virhe vain kyseisen kurssin", as
   assert.equal(result.login, true);
   assert.deepEqual(result.done.map(c => c.name), ["A"]);
   assert.ok(!login.requested.some(url => url.includes("id=3")), "kirjautumisen jälkeen ei jatketa");
-  assert.match(listResultMessage(result).text, /Kirjaudu Moodleen/);
+  assert.match(listResultMessage(result).text, /^Moodle kirjautui ulos kesken päivityksen\. 1 kurssi ehdittiin päivittää\. Aiemmin haetut tiedot ovat tallella\. Kirjaudu Moodleen/);
+  assert.equal(listResultMessage(result).login, true);
+  assert.equal(listResultMessage(result).kind, "info");
 });
 
 test("väärän kurssin sivu ei päädy luetteloon", async () => {
@@ -94,4 +99,43 @@ test("vastaamaton Moodle ei jätä hakua jumiin: sivu keskeytetään aikarajan j
     { base: "https://moodle.example.test", report: async () => {}, fetchImpl: hanging, timeout: 20, pause: 0 });
   assert.equal(result.done.length, 0);
   assert.equal(result.failed[0].error, "Moodle ei vastannut ajoissa.");
+});
+
+test("kertakirjautumiseen ohjautuva haku tunnistetaan kirjautumistarpeeksi ja loput kurssit jäävät hakematta", async () => {
+  const courses = [{ name: "A", moodleId: 1 }, { name: "B", moodleId: 2 }, { name: "C", moodleId: 3 }];
+  const expired = moodle({ sso: [1, 2, 3] });
+  let checks = 0;
+  const result = await fetchCourseLists(courses, { ...expired.options, report: async () => {}, needsLogin: async () => { checks++; return true; } });
+  assert.equal(result.login, true);
+  assert.equal(result.failed.length, 0);
+  assert.equal(expired.requested.length, 1, "vain ensimmäinen kurssisivu haettiin");
+  assert.equal(checks, 1);
+  assert.match(listResultMessage(result).text, /Kirjaudu Moodleen/);
+  assert.doesNotMatch(listResultMessage(result).text, /verkkoyhteys/);
+});
+
+test("oikea verkkokatkos ei kehota kirjautumaan, ja haku jatkuu muihin kursseihin", async () => {
+  const courses = [{ name: "A", moodleId: 1 }, { name: "B", moodleId: 2 }];
+  const offline = moodle({ sso: [1] });
+  const result = await fetchCourseLists(courses, { ...offline.options, report: async () => {}, needsLogin: async () => false });
+  assert.equal(result.login, false);
+  assert.deepEqual(result.done.map(c => c.name), ["B"]);
+  assert.match(result.failed[0].error, /Tarkista verkkoyhteys/);
+});
+
+// Oletustarkistus (loginStatus): kirjautumisohjaus on kirjautumistarve, mutta yhteysvirhe ei ole,
+// vaikka kummassakin loggedIn on false.
+test("istunnon tarkistus erottaa kirjautumisohjauksen yhteysvirheestä", async t => {
+  const course = [{ name: "A", moodleId: 1 }];
+  let session = "expired";
+  t.mock.method(globalThis, "fetch", async () => {
+    if (session === "offline") throw new TypeError("Failed to fetch");
+    return { type: "opaqueredirect", status: 0, ok: false };
+  });
+  let result = await fetchCourseLists(course, { ...moodle({ sso: [1] }).options, report: async () => {} });
+  assert.equal(result.login, true);
+  session = "offline";
+  result = await fetchCourseLists(course, { ...moodle({ sso: [1] }).options, report: async () => {} });
+  assert.equal(result.login, false);
+  assert.match(result.failed[0].error, /Tarkista verkkoyhteys/);
 });

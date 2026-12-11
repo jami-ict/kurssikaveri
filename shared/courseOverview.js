@@ -1,3 +1,9 @@
+// courseOverview.js – kurssin yhteenvetotiedot Moodlesta kerätystä sisällöstä ja määräajoista:
+//  - etäluentolinkit (meetingRooms)
+//  - tehtävät ja niiden palautustila (courseTasks, submissionStatusOf)
+//  - määräajan muutokset edelliseen hakuun verrattuna (deadlineSnapshot, changeText)
+// Näitä käyttävät Moodle-palkki, kurssisivu, Tänään-sivu, popup, kalenteri ja Kurssin tiedot.md.
+
 import { meetingService } from "./coursePage.js";
 
 const WEEK = 7 * 86400000;
@@ -5,7 +11,7 @@ export const submissionLabels = { draft: "Luonnos – ei lähetetty arvioitavaks
 
 // Palautuksen tila tehtäväsivun HTML:stä. Moodle merkitsee tilasolun luokalla submissionstatus<tila>
 // (submitted, draft, reopened, new). Jos palautusta ei ole koskaan aloitettu ("No submissions have been made yet"),
-// solulla ei ole tilaluokkaa (SAMK, Moodle 5, 2026-12-05): palautustaulukko ilman tilaa = palauttamatta.
+// solulla ei ole tilaluokkaa (havaittu SAMKin Moodle 5:ssä): palautustaulukko ilman tilaa = palauttamatta.
 // Ei palautustaulukkoa (tehtävässä ei palauteta Moodleen tai sivu ei avautunut) = null.
 export function submissionStatusOf(html) {
   html = String(html);

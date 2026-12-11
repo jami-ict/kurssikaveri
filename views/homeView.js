@@ -13,8 +13,9 @@
 
 import { moodleBase } from "../shared/store.js";
 import {
-  escapeHtml, courseImportNotice, attentionCount, grantFolderPermission, grantNote
+  escapeHtml, noticeHtml, courseImportNotice, attentionCount, grantFolderPermission, grantNote, backupStatus
 } from "../shared/ui.js";
+import { BACKUP_PATH } from "../shared/backup.js";
 import { courseSummary, formatDay } from "../shared/status.js";
 import { KINDS } from "../shared/contents.js";
 import { icon } from "../shared/icons.js";
@@ -153,7 +154,7 @@ function miniCalendar(data, now) {
   }
   const month = `${MONTHS[today.getMonth()]}`;
   return `
-    <section aria-labelledby="mini-h">
+    <section class="mini" aria-labelledby="mini-h">
       <a class="minical" href="#calendar" title="Avaa kalenteri" aria-label="Avaa kalenteri, ${month.toLowerCase()} ${today.getFullYear()}">
         <span class="mini-h"><span id="mini-h" class="mini-title">${month}</span></span>
         <span class="mgrid">
@@ -218,7 +219,8 @@ export function render(ctx) {
 
   let html = `<h1 class="sr-only">Tänään</h1>`;
   if (data.settings.onboarded) html += `<div class="h-status">${renderSync(ctx, { homeSummaries: summaries })}</div>`;
-  if (state.message) html += `<div class="notice ${state.message.kind}">${escapeHtml(state.message.text)}</div>`;
+  // Päivitä-painikkeen kirjautumisilmoitusta ei toisteta, kun alempana on jo määräaikojen kirjautumisilmoitus samalla painikkeella
+  if (!(state.message?.login && data.deadlines.error === "login")) html += noticeHtml(state.message);
 
   if (!data.settings.onboarded) {
     return html + `
@@ -252,13 +254,19 @@ export function render(ctx) {
 
   // Oma kansio ilman lupaa
   const hasPending = Object.values(data.downloads).some(d => d.state === "pending"); // näkyy Vaatii huomiota -osiossa
+  const backup = backupStatus(data); // opintokansion varmuuskopio (background.js: writeBackup)
   if (data.settings.storage === "folder" && permission !== "granted" && permission !== "unknown" && !hasPending) {
+    const waiting = backup.waiting === "permission" ? ", eivätkä uusimmat muutokset, kuten omat merkinnät, ole vielä varmuuskopiossa" : "";
     html += `
-      <div class="card warn">
+      <div class="card critical">
         <strong>Kurssikaveri tarvitsee luvan opintokansioon "${escapeHtml(data.settings.folderName)}"</strong>
-        <p class="muted">Ilman lupaa tiedostot jäävät odottamaan. Valitse Chromen kysyessä <strong>"Salli joka kerta"</strong>.</p>
+        <p class="muted">Ilman lupaa tiedostot jäävät odottamaan${waiting}. Valitse Chromen kysyessä <strong>"Salli joka kerta"</strong>.</p>
         <button class="btn primary" data-action="grant-home">Anna lupa</button>
       </div>`;
+  }
+  if (data.settings.storage === "folder" && backup.waiting === "error") {
+    html += `<div class="notice warn">Kurssikaveri ei voinut kopioida tietoja opintokansioon (${BACKUP_PATH}): ${escapeHtml(backup.error)}
+      Uusimmat muutokset, kuten omat merkinnät, ovat vain tässä selaimessa. Kopiointia yritetään uudelleen seuraavan muutoksen yhteydessä.</div>`;
   }
 
   html += endingCards(summaries);
@@ -318,6 +326,7 @@ export function bind(root, ctx) {
         case "grant-home": {
           const note = grantNote(await grantFolderPermission());
           permission = "granted";
+          await ctx.refresh(); // tallennetut tiedostot tarkistetaan uudelleen (shared/status.js: existsMap)
           ctx.showMessage(note.kind, note.text);
           break;
         }

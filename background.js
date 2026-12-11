@@ -1,15 +1,25 @@
 // background.js – lisäosan taustaskripti (Chromen "service worker").
 //
-// Tehtävät:
-//  1. Kun Chrome aloittaa latauksen: päätellään kurssi, välilehti ja nimi → tallennuspaikka.
-//  2. Kun lataus valmistuu: kirjasto, Kurssin tiedot.md ja ilmoitus.
-//  3. Moodle-sivun (content.js) viestit: sivun sisältö, linkkien kohteet, "Tallenna Kurssikaveriin".
-//  4. Sivujen pyynnöt: "järjestä kurssille", "poista kaksoiskappale" ...
-//  5. Moodlesta haettavat tiedot: määräajat ja kurssien päivämäärät (shared/moodle.js)
-//  6. Opinnot.md: koko opintokansion yhteenveto
-//  7. .kurssikaveri/tiedot.json: tiedot talteen opintokansioon (shared/backup.js)
-//  8. Päivitetyt tiedostot: opettaja vaihtoi tallennetun tiedoston Moodlessa (checkUpdates, saveUpdate)
-//  9. Palautetut tehtävät: palautustehtävän tila tehtävän sivulta (withSubmissions)
+// Osiot tiedoston järjestyksessä. Osion löytää haulla otsikon nimellä, esim. "---------- Opinnot.md".
+//  - Moodlen uudelleenohjaukset: mikä tiedosto kuuluu mihinkin Moodlen aktiviteettiin
+//  - Kerätyn sisällön haku: aktiviteetin tiedot Moodlesta kerätystä kurssin sisällöstä
+//  - Chrome aloittaa latauksen: päätellään kurssi, välilehti ja nimi → tallennuspaikka
+//  - Chrome-lataus valmistuu: kirjasto, Kurssin tiedot.md ja ilmoitus
+//  - Pysähtyneen pyynnön aikaraja: vastaamaton Moodle-pyyntö ei pysäytä tallennusjonoa
+//  - Tiedoston tunnistetiedot: Etag, muokkausaika ja koko päivitettyjen tiedostojen tunnistamiseen
+//  - Ilmoitukset: Windowsin ilmoitus tallennuksen jälkeen
+//  - Moodle-sivun sisältö: Moodle-palkin (content.js) viestit: sivun sisältö, linkkien kohteet, tallennus
+//  - Kurssin kaikki tiedostot kerralla: Tallenna koneelle
+//  - Kurssin tiedot.md: kurssin yhteenvetotiedoston kirjoitus
+//  - Omat linkit: popupista tallennetut sivut ja niiden teksti
+//  - Valitun tekstin tallennus (hiiren oikea painike): tekstivalinta ja SAMK-lähdeviite
+//  - Opinnot.md: koko opintokansion yhteenveto
+//  - .kurssikaveri/tiedot.json: tiedot talteen opintokansioon (shared/backup.js)
+//  - Kurssien värit
+//  - Moodlesta haettavat tiedot: määräajat ja kurssien päivämäärät (shared/moodle.js)
+//  - Päivitetyt tiedostot: opettaja vaihtoi tallennetun tiedoston Moodlessa (checkUpdates, saveUpdate)
+//  - Palautetut tehtävät: palautustehtävän tila tehtävän sivulta (withSubmissions)
+//  - Sivujen pyynnöt: viestien käsittely Kurssikaverin sivuilta, popupista ja tallennusikkunasta
 //
 // Kaksi tallennustilaa (asetus settings.storage):
 //  - "folder"    = oma opintokansio. Lisäosa hakee tiedoston itse ja kirjoittaa sen suoraan
@@ -18,7 +28,7 @@
 //  - "downloads" = Chromen latauskansio (Downloads/Kurssikaveri/...; vanhoissa asennuksissa StudyHub). Jo tallennettua tiedostoa ei voi
 //                  siirtää, joten "järjestä" lataa sen uudelleen oikeaan paikkaan.
 
-import { citationParts } from './shared/citation.js';
+import { citationParts } from "./shared/citation.js";
 import { loadAll, save, withLock, moodleBase, newId } from "./shared/store.js";
 import {
   TYPES, COURSE_FILE, suggestName, splitExtension, shortenFile, materialPath, unsortedPath,
@@ -106,7 +116,7 @@ function mappedCourse(data, moodleId) {
   return courseId ? data.courses.find(c => c.id === courseId) : null;
 }
 
-// ---------- 1. Chrome aloittaa latauksen ----------
+// ---------- Chrome aloittaa latauksen ----------
 
 chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
   // Lisäosan omat lataukset: polku on sovittu etukäteen
@@ -246,7 +256,7 @@ async function findDuplicateByUrl(item, data) {
   return match ? String(match.id) : null;
 }
 
-// ---------- 2. Chrome-lataus valmistuu ----------
+// ---------- Chrome-lataus valmistuu ----------
 
 chrome.downloads.onChanged.addListener(delta => {
   if (!delta.state || (delta.state.current !== "complete" && delta.state.current !== "interrupted")) return;
@@ -585,7 +595,8 @@ chrome.notifications.onButtonClicked.addListener(async (notificationId, index) =
   if (action === "show" && entry.downloadId !== null) chrome.downloads.show(entry.downloadId);
   if (action === "library") openPage("library.html#home");
   if (action === "fix") openPage(`library.html#fix=${id}`);
-  if (action === "removeCopy") withLock(() => removeCopy(id));
+  // Jos poisto ei onnistu (esim. lupa puuttuu), kopion kortti avataan Kurssikaverissa: siellä poisto kysyy luvan ja kertoo syyn
+  if (action === "removeCopy") withLock(() => removeCopy(id)).catch(() => openPage(`library.html#fix=${id}`));
   chrome.notifications.clear(notificationId);
 });
 
@@ -598,7 +609,7 @@ function openPage(path) {
   chrome.tabs.create({ url: chrome.runtime.getURL(path) });
 }
 
-// ---------- 3. Moodle-sivun sisältö ----------
+// ---------- Moodle-sivun sisältö ----------
 
 async function pageContent({ moodleId, title, url, isCurrent, section, sectionOrder, tabs, dimTabs, sections }) {
   const data = await loadAll();
@@ -737,9 +748,12 @@ async function pageStatus({ moodleId }) {
   // Palkin "Kaikki tiedostot koneellasi" vain, kun kaikki välilehdet on luettu ja lataukset ovat valmiit
   const unchecked = !Object.keys((content && content.sections) || {}).length || unreadTabsOf(content).length > 0;
   const downloading = Object.values(entries).filter(d => d.state === "in_progress").length;
-  // Ennen etäluentolinkkejä (2026-12-05) luetuista välilehdistä puuttuu meetings: luetaan kurssi uudelleen heti
+  // Vanhemmalla versiolla luetuista välilehdistä puuttuvat etäluentolinkit (meetings). Silloin kurssi luetaan
+  // uudelleen heti, eikä vasta tavallisen päivitysvälin jälkeen; muuten uusi haku voisi näyttää turhalta.
   const contentStale = Object.values(content?.sections || {}).some(info => !Array.isArray(info.meetings));
-  return { overview, contentStale, mapped: Boolean(course), courseId: course ? course.id : null, courseName: course ? course.name : "", saved, pending, updated, fresh, deadlines,
+  // Opintokansioon ei ole lupaa: palkki ei näytä tallennettuja tiedostoja varmoina ja tarjoaa luvan antamista
+  const unverified = Boolean(exists.unverified) && Object.values(entries).some(d => d.stored === "folder" && d.state === "complete");
+  return { overview, contentStale, mapped: Boolean(course), courseId: course ? course.id : null, courseName: course ? course.name : "", saved, pending, updated, fresh, deadlines, unverified,
     color: course ? colorForCourse(data, course) : null,   // Moodle-palkin väri (content.css: .studyhub-k1 … k7)
     course: { unsaved: counts.unsaved, unknownFolders: counts.unknownFolders, total: counts.total, saved: counts.saved, unsavedVideos: counts.unsavedVideos,
       saving: courseSaves.has(Number(moodleId)), updated: Object.keys(updated).length, unchecked, downloading } };
@@ -1235,6 +1249,21 @@ async function writeCourseText(data, course, relative, body, overwrite) {
   return actualPath;
 }
 
+// Poistaa writeCourseText-funktion juuri kirjoittaman tiedoston (path kurssin kansiosta lukien).
+// Latauskansiossa tiedosto etsitään Chromen viimeisimmistä latauksista ja poistetaan myös latauslistasta.
+async function removeCourseText(data, course, path) {
+  const dir = courseFolder(data.settings, course);
+  if (isFolderMode(data.settings)) {
+    await folder.removeFile(`${dir}/${path}`);
+    return;
+  }
+  const recent = await chrome.downloads.search({ orderBy: ["-startTime"], limit: 10 });
+  const item = recent.find(d => d.byExtensionId === chrome.runtime.id && d.state === "complete" && relativeToCourse(d.filename, dir) === path);
+  if (!item) return;
+  await chrome.downloads.removeFile(item.id);
+  await chrome.downloads.erase({ id: item.id });
+}
+
 async function saveClip(data, course, bookmark, clip) {
   const name = shorten(bookmark.title || clip.title || "Tallennettu sivu", 80) || "Tallennettu sivu";
   // Vanhoissa tiedoissa kaksi linkkiä voi viitata samaan polkuun. Älä korvaa toisen tekstiä.
@@ -1435,7 +1464,15 @@ async function saveSelection({ url, title, markdown, courseId, note, tags, addLi
     linked = true;
   }
 
-  await save(changes);
+  try {
+    await save(changes);
+  } catch (error) {
+    // Tiedosto on jo kirjoitettu, mutta merkintä kurssin listaan epäonnistui. Tiedosto poistetaan, jotta
+    // uusi yritys ei jätä kansioon kahta samaa tekstiä ("Nimi (2).md"), joista toinen puuttuu listalta.
+    console.error("Tallennetun tekstin merkintä epäonnistui", path, error);
+    await removeCourseText(data, course, path).catch(cause => console.error("Tiedoston poisto epäonnistui", path, cause));
+    throw new Error(`Tekstiä ei voitu lisätä kurssin tallennuksiin (${error.message}). Yritä uudelleen.`);
+  }
   scheduleCourseContents(course);
   return { course: course.name, path, linked, alreadyLinked, inline: selection.citation?.inline || '', title: selection.title, note: selection.note, tags: selection.tags };
 }
@@ -1503,7 +1540,8 @@ async function writeIndex() {
 // ---------- .kurssikaveri/tiedot.json ----------
 // Kurssit, omat merkinnät, värimaailmat ja tieto tallennetuista tiedostoista kirjoitetaan opintokansioon, jotta
 // ne voidaan palauttaa, jos lisäosa asennetaan uudelleen (aloitusopas tarjoaa palautusta). Vain oman kansion tilassa.
-// Jos kansioon ei ole lupaa, kirjoitus jää väliin ja yritetään uudelleen seuraavan muutoksen yhteydessä.
+// Jos kansioon ei ole lupaa tai kirjoitus epäonnistuu, kirjoitus yritetään uudelleen luvan antamisen jälkeen
+// (processPending) tai seuraavan muutoksen yhteydessä. Odottavat muutokset näkyvät sivuilla (markBackup).
 
 let backupTimer = null;
 function scheduleBackup() {
@@ -1511,11 +1549,23 @@ function scheduleBackup() {
   backupTimer = setTimeout(() => withLock(writeBackup).catch(console.error), 3000);
 }
 
+// Varmuuskopion tunniste: sama sisältö (ilman tallennusaikaa) antaa saman tunnisteen
+function backupHash(object) {
+  const fingerprint = backupFingerprint(object);
+  return `${simpleHash(fingerprint)}-${fingerprint.length}`;
+}
+
 async function writeBackup() {
   const data = await loadAll();
   const { settings } = data;
   if (!settings.onboarded || !isFolderMode(settings)) return;
-  if ((await folder.permissionState()) !== "granted") return;
+  const meta = data.contentsMeta._backup || {};
+  const sameFolder = meta.folder === settings.folderName;
+  if ((await folder.permissionState()) !== "granted") {
+    // Sivut kertovat odottavista muutoksista vain, jos tiedot ovat muuttuneet edellisestä kopiosta
+    const unchanged = Boolean(settings.backupId) && sameFolder && meta.hash === backupHash(backupObject(data, settings.backupId));
+    return markBackup(unchanged ? "" : "permission");
+  }
 
   let owner = settings.backupId;
   if (!owner) {
@@ -1523,11 +1573,8 @@ async function writeBackup() {
     await save({ settings: { ...settings, backupId: owner } });
   }
   const object = backupObject(data, owner);
-  const fingerprint = backupFingerprint(object);
-  const hash = `${simpleHash(fingerprint)}-${fingerprint.length}`;
-  const meta = data.contentsMeta._backup || {};
-  const sameFolder = meta.folder === settings.folderName;
-  if (sameFolder && meta.hash === hash) return;
+  const hash = backupHash(object);
+  if (sameFolder && meta.hash === hash) return markBackup("");
 
   try {
     // Ensimmäinen kirjoitus tähän kansioon: jos siellä on toisen asennuksen tiedot, ne jätetään talteen toisella nimellä
@@ -1538,10 +1585,31 @@ async function writeBackup() {
     }
     await folder.writeFile(BACKUP_PATH, JSON.stringify(object, null, 2));
   } catch (error) {
-    return;
+    return markBackup("error", backupErrorText(error)); // yritetään uudelleen seuraavan muutoksen yhteydessä
   }
   const { contentsMeta } = await loadAll();
   contentsMeta._backup = { hash, folder: settings.folderName, time: Date.now() };
+  await save({ contentsMeta });
+}
+
+// Kirjoitusvirheen syy sivuille suomeksi (Chrome antaa tiedostovirheet englanniksi)
+function backupErrorText(error) {
+  if (["NoModificationAllowedError", "InvalidModificationError", "InvalidStateError"].includes(error.name)) {
+    return "Tiedosto voi olla toisen ohjelman käytössä (esimerkiksi virustorjunta tai pilvipalvelun synkronointi).";
+  }
+  return error.message;
+}
+
+// Varmuuskopion tila sivuille (Tänään, Asetukset; shared/ui.js: backupStatus). waiting = "permission" (lupa puuttuu),
+// "error" (kirjoitus epäonnistui) tai "" (ajan tasalla). Tallennetaan vain, kun tila muuttuu. contentsMeta-muutos
+// ei käynnistä uutta varmuuskopiota (storage.onChanged alla), joten kirjaus ei aiheuta kierrettä.
+async function markBackup(waiting, error = "") {
+  const { contentsMeta } = await loadAll();
+  const meta = contentsMeta._backup || {};
+  if ((meta.waiting || "") === waiting && (meta.error || "") === error) return;
+  const next = { ...meta, waiting, error };
+  if (!waiting) { delete next.waiting; delete next.error; }
+  contentsMeta._backup = next;
   await save({ contentsMeta });
 }
 
@@ -1570,7 +1638,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
-// ---------- 5. Moodlesta haettavat tiedot ----------
+// ---------- Moodlesta haettavat tiedot ----------
 // Määräajat haetaan, kun Moodle-sivu, ponnahdusikkuna tai Tänään-sivu avataan ja edellisestä
 // hausta on yli maxAge. Kurssien päivämäärät päivitetään kerran vuorokaudessa.
 
@@ -1601,7 +1669,8 @@ async function doRefreshMoodle(maxAge) {
   if (!data.settings.onboarded) return { skipped: true };
   const base = moodleBase(data.settings);
   const now = Date.now();
-  const result = { deadlines: false, courses: false, error: "" };
+  // login = true: Moodle-istunto on vanhentunut (Päivitä ei silloin hae kurssisivuja, shared/syncbar.js)
+  const result = { deadlines: false, courses: false, error: "", login: false };
 
   if (now - (data.deadlines.fetched || 0) >= maxAge) {
     try {
@@ -1619,6 +1688,7 @@ async function doRefreshMoodle(maxAge) {
           calendarChecked = now;
         } catch (error) {
           result.error = `Palautettujen tehtävien tarkistus jäi kesken. ${error.message}`;
+          if (error.code === "login") result.login = true;
         }
       }
       await withLock(async () => {
@@ -1634,6 +1704,7 @@ async function doRefreshMoodle(maxAge) {
       result.deadlines = true;
     } catch (error) {
       result.error = error.message;
+      if (error.code === "login") result.login = true;
       await withLock(async () => {
         const fresh = await loadAll();
         await save({ deadlines: { ...fresh.deadlines, error: error.code === "login" ? "login" : error.message } });
@@ -1642,9 +1713,10 @@ async function doRefreshMoodle(maxAge) {
     }
   }
 
-  // Kurssit haetaan uudelleen vuorokauden välein – tai heti, jos menneet-tietoa ei ole vielä haettu (päivitys vanhasta versiosta)
+  // Kurssit haetaan uudelleen vuorokauden välein – tai heti, jos menneet- tai näkymästä poistettu -tietoa ei ole vielä
+  // haettu (päivitys vanhasta versiosta)
   const pastUnknown = data.courses.some(c => c.moodleId && c.moodlePast === undefined);
-  const discoveryMissing = data.courseDiscovery?.base !== base;
+  const discoveryMissing = data.courseDiscovery?.base !== base || data.courseDiscovery.courses.some(c => c.hidden === undefined);
   if (maxAge === 0 || discoveryMissing || pastUnknown || now - (data.sync.courses || 0) >= COURSES_MAX_AGE) {
     try {
       const moodleCourses = await fetchMoodleCourses(base);
@@ -1655,17 +1727,25 @@ async function doRefreshMoodle(maxAge) {
         if (moodleBase(fresh.settings) !== base) return;
         for (const course of fresh.courses) {
           const m = moodleCourses.find(x => x.id === course.moodleId);
-          if (m) { course.start = m.startdate || 0; course.end = m.enddate || 0; }
-          if (m && pastIds) course.moodlePast = pastIds.has(m.id); // Moodlessa menneissä
+          if (!m) continue;
+          course.start = m.startdate || 0; course.end = m.enddate || 0;
+          // Moodlessa menneissä. Moodlen menneet-luettelosta puuttuvat näkymästä poistetut kurssit, joten niiden
+          // aiempi tieto säilyy.
+          if (pastIds) course.moodlePast = m.hidden ? Boolean(course.moodlePast) : pastIds.has(m.id);
+          // Opiskelija poisti kurssin näkymästä Moodlessa (Poista näkymästä): Tänään- ja Kurssit-sivu ehdottavat
+          // siirtoa päättyneisiin. Kun kurssi palautetaan näkyviin, kuittaus nollataan, ja seuraava poisto kysytään taas.
+          if (m.hidden) course.moodleHidden = true;
+          else { delete course.moodleHidden; delete course.hiddenHandled; }
         }
         await save({
           courses: fresh.courses, sync: { ...fresh.sync, courses: Date.now() },
-          courseDiscovery: { base, courses: moodleCourses.map(({ id, fullname }) => ({ id, fullname })) }
+          courseDiscovery: { base, courses: moodleCourses.map(({ id, fullname, hidden }) => ({ id, fullname, hidden })) }
         });
       });
       result.courses = true;
     } catch (error) {
       result.error = error.message;
+      if (error.code === "login") result.login = true;
     }
   }
   return result;
@@ -1848,7 +1928,7 @@ async function saveUpdate({ id }) {
   }
 }
 
-// ---------- 9. Palautetut tehtävät ----------
+// ---------- Palautetut tehtävät ----------
 // Palautustehtävän tila luetaan tehtävän omalta sivulta. Moodle merkitsee tilasolun luokalla submissionstatus<tila>:
 // submitted = lähetetty arvioitavaksi, draft = luonnos (ei lähetetty), new = ei palautusta. Luokka on sama kaikilla
 // kielillä. (Sivun "Tehty"-merkintään ei voi luottaa: opiskelija voi merkitä tehtävän tehdyksi itse.)
@@ -2084,18 +2164,31 @@ async function refile({ id, courseId, type, fileName, remember }) {
   return newEntry.id;
 }
 
-// Poistaa uuden kaksoiskappaleen ja sen merkinnän
+// Poistaa uuden kaksoiskappaleen ja sen merkinnän. Merkintä poistetaan vain, kun tiedosto on varmasti poissa:
+// poisto onnistui tai tiedostoa ei enää ollut (NotFoundError). Muuten (esim. lupa puuttuu tai tiedosto on auki
+// toisessa ohjelmassa) merkintä jää Vaatii huomiota -osioon, jotta poistoa voi yrittää uudelleen, ja syy kerrotaan.
 async function removeCopy(id) {
   const data = await loadAll();
   const entry = data.downloads[id];
   if (!entry) return;
   if (entry.stored === "folder") {
-    try { await folder.removeFile(entry.path); } catch (e) { /* jo poistettu */ }
+    try { await folder.removeFile(entry.path); }
+    catch (error) { if (error.name !== "NotFoundError") throw new Error(removeCopyError(error)); }
   } else {
     await removeDownload(entry.downloadId);
   }
   delete data.downloads[id];
   await save({ downloads: data.downloads });
+}
+
+function removeCopyError(error) {
+  if (error.code === "permission" || error.name === "NotAllowedError") {
+    return "Kopiota ei poistettu, koska Kurssikaveri tarvitsee luvan opintokansioon. Anna lupa ja yritä uudelleen.";
+  }
+  if (["NoModificationAllowedError", "InvalidModificationError", "InvalidStateError"].includes(error.name)) {
+    return "Kopiota ei poistettu. Tiedosto voi olla auki toisessa ohjelmassa: sulje se ja yritä uudelleen.";
+  }
+  return `Kopiota ei poistettu: ${error.message}`;
 }
 
 async function updateEntry(id, changes) {
@@ -2106,12 +2199,15 @@ async function updateEntry(id, changes) {
 }
 
 // Kurssin tila (Tänään-sivun ehdotus "Kurssi päättyi – siirrä päättyneisiin")
-async function setCourseStatus({ courseId, status, endHandled }) {
+async function setCourseStatus({ courseId, status, endHandled, hiddenHandled }) {
   const data = await loadAll();
   const course = data.courses.find(c => c.id === courseId);
   if (!course) throw new Error("Kurssia ei löytynyt.");
   if (status) course.status = status;
   if (endHandled !== undefined) course.endHandled = endHandled;
+  // Pidä käynnissä, vastaus päättymisehdotukseen tai tilan valinta kuittaa myös ehdotuksen, joka tuli kurssin
+  // poistamisesta näkymästä Moodlessa. Näin samasta kurssista ei kysytä heti uudelleen.
+  if (course.moodleHidden && (hiddenHandled || status || endHandled)) course.hiddenHandled = true;
   await save({ courses: data.courses });
 }
 

@@ -267,6 +267,7 @@ async function handlePicked(handle) {
 // Palauta tiedot ja päätä käyttöönotto samalla tallennuksella ennen taustapäivitystä.
 async function finish() {
   const selected = selectedFolder;
+  let restored = false;
   try {
     await withLock(async () => {
       const current = await loadAll();
@@ -282,11 +283,12 @@ async function finish() {
             backupFingerprint(latest.backup || {}) !== backupFingerprint(selected.backup || {})) {
           throw new Error("Kansio tai sen varmuuskopio vaihtui. Tarkista valinta uudelleen.");
         }
-        if (latest.backup) changes = restoreChanges(latest.backup, current.settings);
+        if (latest.backup) { changes = restoreChanges(latest.backup, current.settings); restored = true; }
       }
       await save({ ...changes, settings: { ...changes.settings, onboarded: true } });
     });
-    location.replace(chrome.runtime.getURL("library.html#start"));
+    // #restored: Tänään-sivu kertoo, mitä palautettiin ja mitä tehdä seuraavaksi
+    location.replace(chrome.runtime.getURL(restored ? "library.html#restored" : "library.html#start"));
   } catch (error) {
     step = "folder";
     inspectOnRender = true;

@@ -146,7 +146,8 @@ function sizeText(bytes) {
   return bytes >= 1073741824 ? `${(bytes / 1073741824).toFixed(1).replace(".", ",")} Gt` : `${mt(bytes)} Mt`;
 }
 
-// Tallennuksen eteneminen painikkeen viereen: "1,2 Gt tallennettu · 34 / 92 tiedostoa · Luento 2.mp4 84 / 158 Mt".
+// Tallennuksen eteneminen painikkeen viereen: "1,2 Gt tallennettu · 34 / 92 tiedostoa · video 84 / 158 Mt".
+// Videon nimeä ei näytetä: nimen pituuden vaihtelu siirtäisi tekstiä painikkeiden vierestä niiden alle ja takaisin.
 // Megatavut kasvavat myös ison videon aikana (kesken oleva video mukana), joten eteneminen näkyy, vaikka tiedostomäärä
 // seisoo. Kokonaiskokoa ei tiedetä etukäteen: Moodle kertoo tiedoston koon vasta, kun sen lataus alkaa.
 // Tiedostojen kokonaismäärä = tallennetut + vielä puuttuvat, koska kansioiden sisältö voi selvitä vasta tallennettaessa.
@@ -162,7 +163,7 @@ function saveProgressText(ctx) {
   if (bytes) parts.push(`${sizeText(bytes)} tallennettu`);
   if (total) parts.push(`${done} / ${total} ${total === 1 ? "tiedosto" : "tiedostoa"}`);
   const video = loads[0];
-  if (video) parts.push(`${video.name} ${mt(video.loaded)}${video.total ? ` / ${mt(video.total)}` : ""} Mt`);
+  if (video) parts.push(`video ${mt(video.loaded)}${video.total ? ` / ${mt(video.total)}` : ""} Mt`);
   return parts.join(" · ") || "Tallennetaan…";
 }
 
@@ -196,16 +197,25 @@ export async function handleSync(action, ctx) {
     let result = null;
     try {
       ctx.state.holdRedraw = true; // määräaikojen tallennus ei piirrä sivua uudelleen kesken päivityksen
-      await refreshMoodle({ force: true });
-      const courses = activeSummaries(ctx).map(({ course }) => course);
-      result = await fetchMaterialLists(ctx, courses, text => showProgress(ctx, text));
+      const moodle = await refreshMoodle({ force: true });
+      if (moodle?.result?.login) {
+        // Moodle-istunto on vanhentunut: jokainen kurssisivun haku ohjautuisi koulun kertakirjautumiseen ja epäonnistuisi
+        result = { done: [], failed: [], login: true };
+      } else {
+        const courses = activeSummaries(ctx).map(({ course }) => course);
+        result = await fetchMaterialLists(ctx, courses, text => showProgress(ctx, text));
+      }
     } catch (error) {
       result = null;
       ctx.state.message = { kind: "error", text: error.message };
     } finally { refreshing = false; progressText = ""; ctx.state.holdRedraw = false; }
     await ctx.refresh();
     const message = listResultMessage(result) || (result ? partialMessage(ctx) : null);
-    if (message) ctx.showMessage(message.kind, message.text);
+    if (message) ctx.showMessage(message.kind, message.text, message);
+    return true;
+  }
+  if (action === "open-login") { // kirjautumisilmoituksen painike (shared/ui.js: noticeHtml)
+    chrome.tabs.create({ url: `${moodleBase(ctx.data.settings)}/my/` });
     return true;
   }
   if (action === "save-all") {
